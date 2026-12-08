@@ -1,0 +1,23 @@
+services:
+  dubstudio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: khmerdub-studio
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./storage:/app/storage
+      - ./assets:/app/assets
+      - ./.cache:/app/.cache
+    # Remove the `deploy` block below if running in CPU/Cloud-API-only mode without NVIDIA Container Toolkit
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped

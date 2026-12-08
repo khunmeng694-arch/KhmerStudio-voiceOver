@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Environment & Secrets
+.env
+
+# Runtime job artifacts & media uploads
+storage/
+*.mp4
+*.mov
+*.wav
+*.srt
+*.ass
+
+# Model caches
+.cache/
+pretrained_models/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
+
+# Project-local static FFmpeg binaries
+bin/

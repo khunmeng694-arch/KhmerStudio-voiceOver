@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KhmerDub Studio (中文 / EN ⇄ ខ្មែរ) — Multi-Voice AI Dubbing & NLE Timeline</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Khmer:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TOP STUDIO HEADER -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">中文 / EN ⇄ ខ្មែរ</div>
+        <div>
+          <h1 class="brand-title">KhmerDub Studio</h1>
+          <p class="brand-subtitle">Multi-Style Khmer Voice Cloning • Realistic Prosody Control • Multi-Track NLE Timeline</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div id="healthBadges" class="health-badges" title="Backend Runtime Capabilities">
+          <span class="pill pill-neutral">Checking studio engines...</span>
+        </div>
+        <div class="recent-jobs-wrap">
+          <select id="recentJobsSelect" class="select-compact" aria-label="Load recent dubbing project">
+            <option value="">Recent Projects...</option>
+          </select>
+          <button id="newJobBtn" class="btn btn-ghost btn-sm" type="button">+ New Video</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="studio-shell">
+    <!-- SECTION 1: UPLOAD & PROJECT CONFIGURATION -->
+    <section id="uploadSection" class="card upload-card">
+      <div class="card-header">
+        <div>
+          <span class="eyebrow">New Dubbing Project • Bilingual Chinese &amp; English → Khmer</span>
+          <h2>Upload Source Video &amp; Configure AI Dubbing Pipeline</h2>
+        </div>
+      </div>
+
+      <form id="uploadForm" class="upload-grid">
+        <!-- Drag & Drop Zone -->
+        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload MP4 or MOV video">
+          <input id="videoFileInput" type="file" accept=".mp4,.mov,.m4v,.mkv,.webm,video/mp4,video/quicktime" hidden />
+          <div id="dropZoneEmpty" class="drop-empty">
+            <div class="drop-icon" aria-hidden="true">🎬</div>
+            <p class="drop-primary">Drag &amp; drop your <strong>Mandarin Chinese</strong> or <strong>English</strong> video (<code>.mp4</code> / <code>.mov</code>)</p>
+            <p class="drop-secondary">or click to browse local files (up to 1 GB • stereo BGM &amp; SFX preserved)</p>
+          </div>
+          <div id="dropZoneSelected" class="drop-selected hidden">
+            <div class="file-badge">SOURCE VIDEO READY</div>
+            <p id="selectedFileName" class="selected-name"></p>
+            <p id="selectedFileMeta" class="selected-meta"></p>
+            <button id="clearFileBtn" type="button" class="btn btn-ghost btn-sm">Choose Different Video</button>
+          </div>
+        </div>
+
+        <!-- Language, Tone, TTS Engine & Mastering Options -->
+        <div class="config-panel">
+          <div class="config-two-col">
+            <div>
+              <label for="sourceLangSelect" class="field-label">Source Video Language (Stage 2 ASR)</label>
+              <select id="sourceLangSelect" class="select-full">
+                <option value="auto" selected>Auto-Detect (中文 Mandarin / English)</option>
+                <option value="zh">Mandarin Chinese (中文)</option>
+                <option value="en">English (EN)</option>
+              </select>
+            </div>
+            <div>
+              <label for="translationToneSelect" class="field-label">Khmer Script Tone / Register (Stage 3)</label>
+              <select id="translationToneSelect" class="select-full">
+                <option value="conversational" selected>Conversational (ភាសានិយាយធម្មជាតិ)</option>
+                <option value="formal">Formal / Documentary (ផ្លូវការ / ឯកសារ)</option>
+                <option value="dramatic">Dramatic / Movie (ភាពយន្ត / រឿងភាគ)</option>
+                <option value="energetic">Energetic / Social Media (រស់រវើក)</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="field-label">Khmer Voice Cloning &amp; Synthesis Engine (Stage 4 TTS)</label>
+          <div class="mode-cards" role="radiogroup" aria-label="Voice Cloning Engine">
+            <label class="mode-card selected" data-mode="local_voxcpm2">
+              <input type="radio" name="tts_mode" value="local_voxcpm2" checked />
+              <div class="mode-card-top">
+                <span class="mode-title">Local GPU • VoxCPM2</span>
+                <span class="mode-tag tag-gpu">Open-Source 48kHz</span>
+              </div>
+              <p class="mode-desc">Zero-shot Khmer voice cloning &amp; style-prompted prosody running locally on CUDA GPU.</p>
+            </label>
+
+            <label class="mode-card" data-mode="cloud_camb">
+              <input type="radio" name="tts_mode" value="cloud_camb" />
+              <div class="mode-card-top">
+                <span class="mode-title">Cloud API • CAMB.AI MARS8</span>
+                <span class="mode-tag tag-cloud">MARS8.1 Pro (km-kh)</span>
+              </div>
+              <p class="mode-desc">High-realism expressive Khmer (<code>km-kh</code>) voice cloning via CAMB.AI MARS8.</p>
+            </label>
+
+            <label class="mode-card" data-mode="cloud_elevenlabs">
+              <input type="radio" name="tts_mode" value="cloud_elevenlabs" />
+              <div class="mode-card-top">
+                <span class="mode-title">Cloud API • ElevenLabs</span>
+                <span class="mode-tag tag-cloud">Multilingual v3</span>
+              </div>
+              <p class="mode-desc">Instant voice cloning with dynamic stability &amp; style expressiveness control.</p>
+            </label>
+          </div>
+
+          <div class="toggles-group">
+            <label class="toggle-row">
+              <input id="optPauseReview" type="checkbox" checked />
+              <span><strong>Open in NLE Timeline Studio</strong> — Edit voices, intonation &amp; timing before final render</span>
+            </label>
+            <label class="toggle-row">
+              <input id="optBurnSubtitles" type="checkbox" checked />
+              <span><strong>Burn-in Khmer Subtitles</strong> — Render <code>Noto Sans Khmer</code> via HarfBuzz <code>libass</code></span>
+            </label>
+            <label class="toggle-row">
+              <input id="optBgmDucking" type="checkbox" checked />
+              <span><strong>Preserve &amp; Sidechain-Duck BGM/SFX</strong> — Smoothly duck background stem during speech</span>
+            </label>
+          </div>
+
+          <button id="startPipelineBtn" type="submit" class="btn btn-primary btn-block" disabled>
+            🚀 Start 5-Stage Khmer Dubbing Pipeline
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- SECTION 2: COMPACT PIPELINE TELEMETRY & EXPORT BAR -->
+    <section id="progressSection" class="card telemetry-card hidden">
+      <div class="telemetry-top">
+        <div class="telemetry-title-group">
+          <span class="eyebrow">Pipeline Telemetry</span>
+          <h2 id="jobTitleHeading">Processing Video...</h2>
+          <span id="detectedLangBadge" class="pill pill-accent hidden"></span>
+        </div>
+
+        <div class="telemetry-right">
+          <div id="exportBarActions" class="download-actions hidden">
+            <button id="toggleAbDrawerBtn" type="button" class="btn btn-secondary btn-sm">⇄ Master A/B Player</button>
+            <a id="downloadMp4Btn" class="btn btn-accent btn-sm" href="#" download>⬇ Export Dubbed .MP4</a>
+            <a id="downloadSrtBtn" class="btn btn-secondary btn-sm" href="#" download>⬇ Khmer .SRT</a>
+            <a id="downloadJsonBtn" class="btn btn-ghost btn-sm" href="#" download>⬇ Script .JSON</a>
+          </div>
+          <span id="wsStatusIndicator" class="ws-dot" title="Real-time WebSocket stream">Live</span>
+          <code id="jobIdBadge" class="mono-badge"></code>
+        </div>
+      </div>
+
+      <!-- 5-Stage Stepper -->
+      <ol id="stageStepper" class="stepper">
+        <li class="step" data-step="extract_separate">
+          <span class="step-index">1</span>
+          <div class="step-body">
+            <span class="step-name">Stems &amp; Filmstrip</span>
+            <span class="step-sub">Demucs Vocals / BGM</span>
+          </div>
+        </li>
+        <li class="step" data-step="asr_diarize">
+          <span class="step-index">2</span>
+          <div class="step-body">
+            <span class="step-name">Bilingual ASR</span>
+            <span class="step-sub">ZH/EN + 6–15s Refs</span>
+          </div>
+        </li>
+        <li class="step" data-step="translate">
+          <span class="step-index">3</span>
+          <div class="step-body">
+            <span class="step-name">Khmer Adaptation</span>
+            <span class="step-sub">Duration &amp; Emotion</span>
+          </div>
+        </li>
+        <li class="step" data-step="tts_cloning">
+          <span class="step-index">4</span>
+          <div class="step-body">
+            <span class="step-name">Multi-Voice TTS</span>
+            <span class="step-sub">48kHz + Prosody DSP</span>
+          </div>
+        </li>
+        <li class="step" data-step="remix_render">
+          <span class="step-index">5</span>
+          <div class="step-body">
+            <span class="step-name">Timeline Remix</span>
+            <span class="step-sub">Align + Duck + Mux</span>
+          </div>
+        </li>
+      </ol>
+
+      <div class="progress-bar-wrap">
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progressTrack">
+          <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div class="progress-caption">
+          <span id="progressStatusText">Queued...</span>
+          <span id="progressPctText" class="mono">0%</span>
+        </div>
+      </div>
+
+      <div id="errorBanner" class="alert alert-error hidden">
+        <strong>Pipeline Error:</strong>
+        <span id="errorDetailText"></span>
+      </div>
+    </section>
+
+    <!-- OPTIONAL COLLAPSIBLE SIDE-BY-SIDE FINAL MP4 COMPARISON DRAWER -->
+    <section id="previewSection" class="card hidden">
+      <div class="card-header">
+        <div>
+          <span class="eyebrow">Rendered Master Output • Synchronized Side-by-Side Comparison</span>
+          <h2>Original Video (ZH / EN) vs. Final Rendered Khmer Dub (.MP4)</h2>
+        </div>
+        <div class="ab-toolbar-inline">
+          <button id="syncPlayBtn" type="button" class="btn btn-secondary btn-sm">▶ Sync Play Both</button>
+          <button id="abAudioToggleBtn" type="button" class="btn btn-ghost btn-sm">🔊 Hearing: Khmer Dub</button>
+          <button id="closeAbDrawerBtn" type="button" class="btn btn-ghost btn-sm">✕ Hide Drawer</button>
+        </div>
+      </div>
+      <div class="players-grid">
+        <div class="player-box">
+          <div class="player-label">
+            <span>Original Source Video</span>
+            <span id="origAudioBadge" class="pill pill-neutral">Muted</span>
+          </div>
+          <video id="originalVideoPlayer" controls playsinline preload="metadata"></video>
+        </div>
+        <div class="player-box player-box-highlight">
+          <div class="player-label">
+            <span>Rendered Khmer Dubbed Video (Preserved BGM/SFX + Subtitles)</span>
+            <span id="dubAudioBadge" class="pill pill-accent">Active Audio</span>
+          </div>
+          <video id="dubbedVideoPlayer" controls playsinline preload="metadata"></video>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: NON-LINEAR EDITOR (NLE) MULTI-TRACK DUBBING STUDIO -->
+    <section id="nleStudioSection" class="nle-studio hidden">
+      <!-- Studio Mastering & Render Bar -->
+      <div class="nle-master-bar">
+        <div class="nle-master-left">
+          <span class="nle-studio-badge">NLE STUDIO</span>
+          <div class="inline-field">
+            <label for="editorTtsMode">TTS Engine:</label>
+            <select id="editorTtsMode" class="select-compact">
+              <option value="local_voxcpm2">Local GPU — VoxCPM2 (48kHz)</option>
+              <option value="cloud_camb">Cloud API — CAMB.AI MARS8 (km-kh)</option>
+              <option value="cloud_elevenlabs">Cloud API — ElevenLabs v3</option>
+            </select>
+          </div>
+          <label class="toggle-inline">
+            <input id="editorBurnSubs" type="checkbox" checked />
+            <span>Burn Khmer Subtitles</span>
+          </label>
+          <label class="toggle-inline">
+            <input id="editorBgmDuck" type="checkbox" checked />
+            <span>Sidechain Duck BGM</span>
+          </label>
+          <button id="toggleSpeakersDrawerBtn" type="button" class="btn btn-ghost btn-sm">
+            🎙 Speakers &amp; Voices
+          </button>
+          <button id="toggleScriptTableBtn" type="button" class="btn btn-ghost btn-sm">
+            📋 All Lines
+          </button>
+        </div>
+
+        <div class="nle-master-right">
+          <span id="editorSaveNotice" class="save-notice"></span>
+          <button id="saveDraftBtn" type="button" class="btn btn-ghost btn-sm">💾 Save Timeline</button>
+          <a id="editorSrtDownloadBtn" class="btn btn-ghost btn-sm" href="#" download>⬇ .SRT</a>
+          <button id="approveSynthesizeBtn" type="button" class="btn btn-accent btn-sm">
+            ✨ Render Dubbed Video
+          </button>
+        </div>
+      </div>
+
+      <!-- Collapsible Detected Speakers & Global Speaker Voice Assignment Drawer -->
+      <div id="speakersDrawer" class="nle-drawer hidden">
+        <div class="nle-drawer-header">
+          <div>
+            <h3>Detected Speakers (Extracted 6–15s 48kHz Vocal References) &amp; Speaker-Wide Voice Assignment</h3>
+            <p class="text-muted">Assigning a default voice style to a speaker applies to all their clips using "Speaker Default / Original Clone".</p>
+          </div>
+          <button id="closeSpeakersDrawerBtn" type="button" class="btn btn-ghost btn-xs">✕ Close</button>
+        </div>
+        <div id="speakerCardsContainer" class="speaker-cards"></div>
+      </div>
+
+      <!-- Collapsible Quick All-Segments Script Overview Drawer -->
+      <div id="scriptTableDrawer" class="nle-drawer hidden">
+        <div class="nle-drawer-header">
+          <div>
+            <h3>Full Dialogue Script Overview</h3>
+            <p class="text-muted">Click any row to select it in the Inspector &amp; jump the Timeline Playhead.</p>
+          </div>
+          <button id="closeScriptTableBtn" type="button" class="btn btn-ghost btn-xs">✕ Close</button>
+        </div>
+        <div id="quickScriptTableWrap" class="quick-script-list"></div>
+      </div>
+
+      <!-- TOP WORKSPACE: LEFT INSPECTOR + RIGHT SYNCHRONIZED VIDEO MONITOR -->
+      <div class="nle-top-workspace">
+        <!-- LEFT PANEL: SCRIPT & VOICE / PROSODY INSPECTOR -->
+        <aside class="nle-inspector">
+          <div class="inspector-header">
+            <div class="seg-nav-group">
+              <button id="prevSegBtn" type="button" class="btn btn-ghost btn-xs" title="Previous Clip">◀</button>
+              <select id="inspectorSegSelect" class="select-compact seg-jump-select" aria-label="Select dialogue clip"></select>
+              <button id="nextSegBtn" type="button" class="btn btn-ghost btn-xs" title="Next Clip">▶</button>
+            </div>
+            <span id="inspectorFitBadge" class="pill pill-ok">Fit ✓</span>
+          </div>
+
+          <div class="inspector-scroll">
+            <!-- Clip Timing & Speaker Row -->
+            <div class="inspector-row-grid">
+              <div class="mini-field">
+                <label for="inspStartInput">Start (s)</label>
+                <input id="inspStartInput" type="number" step="0.05" min="0" class="input-mono" />
+              </div>
+              <div class="mini-field">
+                <label for="inspEndInput">End (s)</label>
+                <input id="inspEndInput" type="number" step="0.05" min="0.1" class="input-mono" />
+              </div>
+              <div class="mini-field">
+                <label for="inspSpeakerSelect">Speaker</label>
+                <select id="inspSpeakerSelect" class="select-compact"></select>
+              </div>
+            </div>
+
+            <!-- Source Text (Chinese / English) -->
+            <div class="inspector-block">
+              <div class="block-label-row">
+                <span class="block-label">Source Transcript</span>
+                <span id="inspSourceLangBadge" class="lang-tag">ZH</span>
+              </div>
+              <div id="inspSourceText" class="source-readonly-box"></div>
+            </div>
+
+            <!-- Editable Khmer Script -->
+            <div class="inspector-block">
+              <div class="block-label-row">
+                <label for="inspKhmerTextarea" class="block-label">Khmer Dubbing Line (Editable)</label>
+                <span id="inspSyllableCount" class="mono-muted">0 syllables</span>
+              </div>
+              <textarea id="inspKhmerTextarea" class="km-inspector-textarea" rows="3" spellcheck="false" placeholder="សរសេរអត្ថបទបញ្ចូលសំឡេងភាសាខ្មែរ..."></textarea>
+            </div>
+
+            <!-- Multi-Style Voice Selector -->
+            <div class="inspector-block voice-box">
+              <div class="block-label-row">
+                <span class="block-label">Voice Style (សំឡេងបញ្ចូល)</span>
+                <button id="applyVoiceToSpeakerBtn" type="button" class="link-btn" title="Apply this voice style to every clip of this speaker">
+                  Apply to Speaker
+                </button>
+              </div>
+
+              <div class="voice-mode-tabs" role="tablist">
+                <button type="button" class="vtab active" data-vmode="clone">Original Clone</button>
+                <button type="button" class="vtab" data-vmode="preset">Khmer Presets</button>
+                <button type="button" class="vtab" data-vmode="custom">Custom Voice</button>
+              </div>
+
+              <!-- Sub-panel: Original Speaker Clone -->
+              <div id="vpanelClone" class="vpanel">
+                <div class="vpanel-row">
+                  <select id="inspCloneSpeakerSelect" class="select-full"></select>
+                  <button id="auditionCloneBtn" type="button" class="btn btn-secondary btn-xs" title="Audition extracted 6-15s speaker reference">▶ Ref</button>
+                </div>
+                <p class="vpanel-hint">Zero-shot clones the original actor's 6–15s clean vocal stem.</p>
+              </div>
+
+              <!-- Sub-panel: Built-in Khmer Voice Presets -->
+              <div id="vpanelPreset" class="vpanel hidden">
+                <div class="vpanel-row">
+                  <select id="inspPresetSelect" class="select-full"></select>
+                  <button id="auditionPresetBtn" type="button" class="btn btn-secondary btn-xs" title="Audition voice preset">▶ Sample</button>
+                </div>
+                <p id="inspPresetDesc" class="vpanel-hint"></p>
+              </div>
+
+              <!-- Sub-panel: Upload / Select Custom Reference Voice -->
+              <div id="vpanelCustom" class="vpanel hidden">
+                <div class="vpanel-row">
+                  <select id="inspCustomVoiceSelect" class="select-full">
+                    <option value="">No custom voice uploaded yet...</option>
+                  </select>
+                  <button id="auditionCustomBtn" type="button" class="btn btn-secondary btn-xs" title="Audition uploaded custom voice">▶ Sample</button>
+                </div>
+                <div class="custom-upload-bar">
+                  <input id="customVoiceFileInput" type="file" accept=".wav,.mp3,.m4a,.flac,.ogg,audio/*" hidden />
+                  <button id="uploadCustomVoiceBtn" type="button" class="btn btn-ghost btn-xs">+ Upload .WAV / .MP3 Voice</button>
+                  <span id="customVoiceUploadStatus" class="text-muted"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Realistic Intonation & Prosody Controls -->
+            <div class="inspector-block prosody-box">
+              <div class="block-label-row">
+                <span class="block-label">Intonation &amp; Prosody (លើកដាក់សំឡេង)</span>
+                <button id="resetProsodyBtn" type="button" class="link-btn">Reset</button>
+              </div>
+
+              <div class="prosody-emotion-row">
+                <label for="inspEmotionSelect">Delivery Emotion</label>
+                <select id="inspEmotionSelect" class="select-compact">
+                  <option value="Neutral">😐 Neutral (ធម្មតា)</option>
+                  <option value="Happy">😊 Happy (រីករាយ)</option>
+                  <option value="Serious">🧐 Serious (ម៉ឺងម៉ាត់)</option>
+                  <option value="Excited">🤩 Excited (រំភើប)</option>
+                  <option value="Sad">😢 Sad (ក្រៀមក្រំ)</option>
+                  <option value="Whisper">🤫 Whisper (ខ្សឹប)</option>
+                  <option value="Dramatic">🎭 Dramatic (រំជួលចិត្ត)</option>
+                </select>
+              </div>
+
+              <div class="sliders-grid">
+                <div class="slider-row">
+                  <div class="slider-label-top">
+                    <span>Pitch Shift</span>
+                    <code id="valPitch">0.0 st</code>
+                  </div>
+                  <input id="sliderPitch" type="range" min="-6" max="6" step="0.5" value="0" />
+                </div>
+
+                <div class="slider-row">
+                  <div class="slider-label-top">
+                    <span>Speaking Rate</span>
+                    <code id="valSpeed">1.00x</code>
+                  </div>
+                  <input id="sliderSpeed" type="range" min="0.80" max="1.30" step="0.05" value="1.00" />
+                </div>
+
+                <div class="slider-row">
+                  <div class="slider-label-top">
+                    <span>Expressiveness</span>
+                    <code id="valExpress">0.50</code>
+                  </div>
+                  <input id="sliderExpress" type="range" min="0.00" max="1.00" step="0.05" value="0.50" />
+                </div>
+
+                <div class="slider-row">
+                  <div class="slider-label-top">
+                    <span>Clip Volume / Gain</span>
+                    <code id="valGain">0.0 dB</code>
+                  </div>
+                  <input id="sliderGain" type="range" min="-12" max="12" step="0.5" value="0" />
+                </div>
+              </div>
+
+              <div class="fades-grid">
+                <div class="mini-field">
+                  <label for="inspFadeIn">Fade In (s)</label>
+                  <input id="inspFadeIn" type="number" min="0" max="1.5" step="0.01" value="0.015" class="input-mono" />
+                </div>
+                <div class="mini-field">
+                  <label for="inspFadeOut">Fade Out (s)</label>
+                  <input id="inspFadeOut" type="number" min="0" max="1.5" step="0.01" value="0.020" class="input-mono" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inspector Sticky Action Footer -->
+          <div class="inspector-footer">
+            <button id="regenerateClipBtn" type="button" class="btn btn-primary btn-sm inspector-regen-btn">
+              ⟳ Regenerate Clip
+            </button>
+            <button id="previewClipBtn" type="button" class="btn btn-secondary btn-sm" title="Audition this Khmer dubbed clip">
+              ▶ Audition Clip
+            </button>
+          </div>
+        </aside>
+
+        <!-- RIGHT PANEL: SYNCHRONIZED VIDEO MONITOR -->
+        <div class="nle-monitor-panel">
+          <div class="monitor-topbar">
+            <div class="monitor-meta">
+              <span class="monitor-title">Synchronized Program Monitor</span>
+              <span id="monitorResBadge" class="mono-muted">1920×1080 • 30fps</span>
+            </div>
+
+            <!-- Instant A/B Audio Switcher -->
+            <div class="ab-segmented" role="group" aria-label="Monitor Audio Source">
+              <button id="monitorModeOrigBtn" type="button" class="ab-seg-btn">
+                🔊 Original Audio
+              </button>
+              <button id="monitorModeDubBtn" type="button" class="ab-seg-btn active">
+                🇰🇭 Khmer Dub
+              </button>
+            </div>
+          </div>
+
+          <div class="monitor-stage">
+            <video id="nleVideoMonitor" playsinline preload="metadata"></video>
+            <div id="monitorSubtitleOverlay" class="monitor-sub-overlay"></div>
+          </div>
+
+          <div class="monitor-transport">
+            <div class="transport-buttons">
+              <button id="transportStartBtn" type="button" class="t-btn" title="Jump to Start / Trim In">⏮</button>
+              <button id="transportSkipBackBtn" type="button" class="t-btn" title="Skip Backward 5s (ArrowLeft = -0.5s, Shift+ArrowLeft = -1 frame)">⏪ -5s</button>
+              <button id="transportPlayBtn" type="button" class="t-btn t-btn-play" title="Play / Pause (Space)">▶ Play</button>
+              <button id="transportSkipFwdBtn" type="button" class="t-btn" title="Skip Forward 5s (ArrowRight = +0.5s, Shift+ArrowRight = +1 frame)">+5s ⏩</button>
+              <button id="transportEndBtn" type="button" class="t-btn" title="Jump to End / Trim Out">⏭</button>
+              <span class="transport-divider" aria-hidden="true"></span>
+              <button id="transportPlayClipBtn" type="button" class="t-btn" title="Preview Selected Clip (start → end)">▶ Clip</button>
+              <button id="transportLoopClipBtn" type="button" class="t-btn t-btn-toggle" title="Loop Selected Clip (Key: L)">🔁 Loop Clip</button>
+            </div>
+
+            <div class="transport-right">
+              <div class="transport-timecode" title="Current Time / Total Duration (MM:SS.d)">
+                <span id="monitorTimecodeCur" class="tc-active">00:00.0</span>
+                <span class="tc-sep">/</span>
+                <span id="monitorTimecodeTotal" class="tc-total">00:00.0</span>
+              </div>
+              <select id="monitorSpeedSelect" class="select-compact speed-select" aria-label="Playback Speed" title="Playback Speed">
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- BOTTOM WORKSPACE: MULTI-TRACK NLE TIMELINE -->
+      <div class="nle-timeline-panel">
+        <div class="timeline-toolbar">
+          <div class="tl-tools-left">
+            <button id="tlSplitBtn" type="button" class="btn btn-secondary btn-xs" title="Split clip at red playhead (Key: S)">
+              ✂ Split Clip
+            </button>
+            <button id="tlDeleteClipBtn" type="button" class="btn btn-ghost btn-xs" title="Delete selected clip (Shift+Click to Ripple Delete)">
+              🗑 Delete Clip
+            </button>
+            <button id="tlResetClipBtn" type="button" class="btn btn-ghost btn-xs" title="Restore selected clip's original start &amp; end timestamps">
+              ↺ Reset Timing
+            </button>
+            <span class="tl-divider" aria-hidden="true"></span>
+            <button id="tlSetInBtn" type="button" class="btn btn-ghost btn-xs" title="Set V1 Video Trim In at playhead (Key: I)">
+              [ Set In
+            </button>
+            <button id="tlSetOutBtn" type="button" class="btn btn-ghost btn-xs" title="Set V1 Video Trim Out at playhead (Key: O)">
+              Set Out ]
+            </button>
+            <button id="tlAddCutBtn" type="button" class="btn btn-ghost btn-xs" title="Cut unwanted V1 video section at playhead (or Shift+Drag on V1)">
+              ✂ Cut Video
+            </button>
+            <button id="tlResetVideoBtn" type="button" class="btn btn-ghost btn-xs hidden" title="Clear all V1 video trim &amp; cut ranges">
+              ↺ Reset V1
+            </button>
+            <span class="tl-divider" aria-hidden="true"></span>
+            <button id="tlSnapToggleBtn" type="button" class="btn btn-secondary btn-xs active" title="Snap clip dragging &amp; trimming to grid and clip boundaries">
+              🧲 Snap: ON
+            </button>
+            <span id="v1EditStatusBadge" class="pill pill-warn hidden"></span>
+          </div>
+
+          <div class="tl-zoom-controls">
+            <button id="tlZoomOutBtn" type="button" class="btn btn-ghost btn-xs" title="Zoom Out">−</button>
+            <input id="tlZoomSlider" type="range" min="4" max="240" step="2" value="85" aria-label="Timeline Zoom" />
+            <button id="tlZoomInBtn" type="button" class="btn btn-ghost btn-xs" title="Zoom In">+</button>
+            <button id="tlZoomFitBtn" type="button" class="btn btn-ghost btn-xs" title="Fit Entire Video">Fit</button>
+          </div>
+        </div>
+
+        <!-- Synchronized Track Headers + Scrollable Multi-Track Viewport -->
+        <div class="timeline-body">
+          <!-- Fixed Left Track Headers -->
+          <div class="timeline-headers">
+            <div class="th-cell th-ruler">TIMECODE</div>
+
+            <div class="th-cell th-filmstrip">
+              <div class="th-title">🎬 V1 • Video</div>
+              <span id="v1DurationLabel" class="th-sub">Source Filmstrip</span>
+            </div>
+
+            <div class="th-cell th-vocals">
+              <div class="th-row-top">
+                <span class="th-title">🗣 A1 • Khmer Dub</span>
+                <div class="ms-btns">
+                  <button id="vocalsMuteBtn" type="button" class="ms-btn" title="Mute Khmer Dub Track">M</button>
+                  <button id="vocalsSoloBtn" type="button" class="ms-btn" title="Solo Khmer Dub Track">S</button>
+                </div>
+              </div>
+              <div class="bgm-vol-row">
+                <span class="mono-muted" id="vocalsVolLabel">100%</span>
+                <input id="vocalsVolSlider" type="range" min="0" max="150" step="2" value="100" aria-label="Khmer Dub Track Volume" />
+              </div>
+            </div>
+
+            <div class="th-cell th-bgm">
+              <div class="th-row-top">
+                <span class="th-title">🎵 A2 • BGM &amp; SFX</span>
+                <div class="ms-btns">
+                  <button id="bgmMuteBtn" type="button" class="ms-btn" title="Mute Background Stem">M</button>
+                  <button id="bgmSoloBtn" type="button" class="ms-btn" title="Solo Background Stem">S</button>
+                </div>
+              </div>
+              <div class="bgm-vol-row">
+                <span class="mono-muted" id="bgmVolLabel">92%</span>
+                <input id="bgmVolSlider" type="range" min="0" max="150" step="2" value="92" aria-label="BGM Master Volume" />
+              </div>
+            </div>
+
+            <div class="th-cell th-subs">
+              <div class="th-row-top">
+                <span class="th-title">💬 SUB • ខ្មែរ</span>
+                <button id="subOverlayToggleBtn" type="button" class="ms-btn active" title="Toggle Monitor Subtitle Preview">CC</button>
+              </div>
+              <span class="th-sub">Synced Subtitles</span>
+            </div>
+          </div>
+
+          <!-- Scrollable Right Multi-Track Canvas / DOM Lanes -->
+          <div id="timelineViewport" class="timeline-viewport">
+            <div id="timelineStage" class="timeline-stage">
+              <!-- Timecode Ruler -->
+              <div id="timelineRulerRow" class="tl-lane tl-lane-ruler">
+                <canvas id="timelineRulerCanvas"></canvas>
+              </div>
+
+              <!-- Track 1: Video Filmstrip -->
+              <div id="tlFilmstripLane" class="tl-lane tl-lane-filmstrip"></div>
+
+              <!-- Track 2: Khmer Dubbed Voice Clips -->
+              <div id="tlVoiceClipsLane" class="tl-lane tl-lane-vocals"></div>
+
+              <!-- Track 3: Original BGM & SFX Waveform -->
+              <div id="tlBgmLane" class="tl-lane tl-lane-bgm">
+                <canvas id="tlBgmWaveformCanvas"></canvas>
+              </div>
+
+              <!-- Track 4: Khmer Subtitles -->
+              <div id="tlSubtitlesLane" class="tl-lane tl-lane-subs"></div>
+
+              <!-- Draggable Red Playhead Overlay -->
+              <div id="timelinePlayhead" class="tl-playhead" style="left: 0px;">
+                <div class="tl-playhead-head" title="Drag to scrub timeline"></div>
+                <div class="tl-playhead-line"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Hidden Audio Elements for Auditioning & Live Multi-Track Preview -->
+  <audio id="auditionAudioPlayer" preload="none" hidden></audio>
+  <audio id="nleBgmAudio" preload="auto" hidden></audio>
+  <audio id="nleClipAudio" preload="auto" hidden></audio>
+
+  <footer class="footer">
+    <p>KhmerDub Studio (`中文 / EN ⇄ ខ្មែរ`) • Demucs + faster-whisper (large-v3) + Gemini/LLM + VoxCPM2 / CAMB.AI MARS8 / ElevenLabs + Multi-Track NLE</p>
+  </footer>
+
+  <script src="/static/timeline.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

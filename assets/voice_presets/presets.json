@@ -1,0 +1,102 @@
+{
+  "presets": [
+    {
+      "id": "male_narrator",
+      "name": "Male Narrator",
+      "km_name": "អ្នកអធិប្បាយប្រុស",
+      "gender": "male",
+      "category": "Narration",
+      "default_emotion": "Serious",
+      "description": "Warm, resonant Cambodian male narrator voice ideal for documentaries and explainers.",
+      "audio_file": "male_narrator.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "warm deep resonant Cambodian male narrator voice, calm articulate documentary delivery",
+      "synthetic_sha256": "ddcce5bc43bbeb4aa72a1ee4bfe37569976ef11e8316176e237cce42616bab5c"
+    },
+    {
+      "id": "female_narrator",
+      "name": "Female Narrator",
+      "km_name": "អ្នកអធិប្បាយស្រី",
+      "gender": "female",
+      "category": "Narration",
+      "default_emotion": "Neutral",
+      "description": "Clear, poised, warm Cambodian female narrator for tutorials, culture, and educational videos.",
+      "audio_file": "female_narrator.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "clear warm articulate Cambodian female narrator voice, smooth studio quality delivery",
+      "synthetic_sha256": "35a6eebb9284a493fe7a1888482eb491406d2e988214e0309b4aedbe2f41578a"
+    },
+    {
+      "id": "young_casual_male",
+      "name": "Young Casual Male",
+      "km_name": "យុវជនសន្ទនាធម្មជាតិ",
+      "gender": "male",
+      "category": "Conversational",
+      "default_emotion": "Neutral",
+      "description": "Relaxed, natural everyday young male voice for conversational dialogue, vlogs, and dramas.",
+      "audio_file": "young_casual_male.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "friendly young casual Cambodian male voice, natural relaxed everyday conversational speech",
+      "synthetic_sha256": "6ecf36d5b7f83e060c12135b76a88784cbcaaa42d0c690e6119e005f8e17125d"
+    },
+    {
+      "id": "young_casual_female",
+      "name": "Young Casual Female",
+      "km_name": "យុវតីសន្ទនាធម្មជាតិ",
+      "gender": "female",
+      "category": "Conversational",
+      "default_emotion": "Happy",
+      "description": "Bright, expressive young female voice suited for lifestyle vlogs, C-dramas, and casual chat.",
+      "audio_file": "young_casual_female.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "bright friendly young Cambodian female voice, natural expressive conversational dialogue",
+      "synthetic_sha256": "e0499fdd8518628d3456cbf43bf8020afcdebff0129930bd9c1e8b5477015913"
+    },
+    {
+      "id": "news_anchor",
+      "name": "News Anchor",
+      "km_name": "អ្នកអានព័ត៌មាន",
+      "gender": "male",
+      "category": "Broadcast",
+      "default_emotion": "Serious",
+      "description": "Crisp, authoritative broadcast Khmer news presenter with steady pacing and clear diction.",
+      "audio_file": "news_anchor.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "professional authoritative Cambodian broadcast news anchor voice, crisp clear steady pacing",
+      "synthetic_sha256": "9e4791a3227834f592e991d4fc602b66491fdfde42602a7f04046bf495a317ae"
+    },
+    {
+      "id": "storyteller",
+      "name": "Storyteller",
+      "km_name": "អ្នកនិទានរឿង",
+      "gender": "female",
+      "category": "Storytelling",
+      "default_emotion": "Dramatic",
+      "description": "Richly expressive cinema and folklore storyteller with intimate dynamic phrasing.",
+      "audio_file": "storyteller.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "expressive captivating Cambodian storyteller voice, rich emotional cinematic cadence",
+      "synthetic_sha256": "5e815e59aed795d0060d5e880ba3eed5b1efdc018adf88932c7b1f00fac73067"
+    },
+    {
+      "id": "energetic_promo",
+      "name": "Energetic Promo",
+      "km_name": "សំឡេងផ្សព្វផ្សាយរស់រវើក",
+      "gender": "male",
+      "category": "Commercial",
+      "default_emotion": "Excited",
+      "description": "Upbeat, high-impact voice for social media reels, product promos, and trailers.",
+      "audio_file": "energetic_promo.wav",
+      "duration_sec": 7.5,
+      "sample_rate": 48000,
+      "voxcpm_design_prompt": "upbeat energetic enthusiastic Cambodian commercial creator voice, lively punchy delivery",
+      "synthetic_sha256": "709254855bde3750c1e9da6569b823e6c03f1394200793d2114131000451ad14"
+    }
+  ]
+}

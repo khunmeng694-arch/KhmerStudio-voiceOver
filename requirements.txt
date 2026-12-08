@@ -1,0 +1,49 @@
+# ==============================================================================
+# KhmerDub Studio (中文 / EN ⇄ ខ្មែរ) - Python Dependencies
+# Python 3.10 - 3.12 recommended
+# ==============================================================================
+
+# --- Web Server & Async API ---
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.6
+python-multipart>=0.0.12
+aiofiles>=24.1.0
+websockets>=13.0
+pydantic>=2.9.0
+pydantic-settings>=2.5.2
+python-dotenv>=1.0.1
+httpx>=0.27.2
+
+# --- Core Audio / DSP / Array Processing ---
+numpy>=1.26.4,<2.2.0
+scipy>=1.13.1
+soundfile>=0.12.1
+librosa>=0.10.2.post1
+scikit-learn>=1.5.1
+
+# --- Deep Learning Runtime ---
+# Install the CUDA 12.8 wheels FIRST (required for RTX 50-series / Blackwell GPUs):
+#   pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+# torch/torchaudio 2.9+ removed torchaudio's soundfile backend (Demucs relies on it), so stay on 2.8.
+torch==2.8.*
+torchaudio==2.8.*
+
+# --- Stage 1: Stem Separation ---
+# `demucs-infer` provides Meta HT-Demucs inference without legacy `torchaudio<2.1` dependency conflicts
+demucs-infer>=4.1.0
+
+# --- Stage 2: Bilingual ASR (Mandarin Chinese & English) & Speaker Diarization ---
+faster-whisper>=1.1.0
+# PyAV 16 removed the `metadata_errors` kwarg from `av.open()`, which crashes faster-whisper's
+# audio decoder with: TypeError: open() got an unexpected keyword argument 'metadata_errors'
+av<16
+# Optional high-accuracy neural speaker diarization (requires HF_TOKEN; acoustic fallback included)
+pyannote.audio>=3.3.2
+
+# --- Stage 3: LLM Translation Clients ---
+google-genai>=1.2.0
+openai>=1.52.0
+
+# --- Stage 4: Multi-Style Khmer Voice Cloning (Local GPU + Cloud API) ---
+voxcpm>=2.0.0
+camb-sdk>=1.0.0
