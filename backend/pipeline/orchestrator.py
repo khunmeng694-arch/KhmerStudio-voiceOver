@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from backend.models import JobStage
 from backend.pipeline.asr_diarization import run_asr_and_diarization
-from backend.pipeline.audio_separation import run_audio_extraction_and_separation
+from backend.pipeline.audio_separation import SeparationResult, run_audio_extraction_and_separation
 from backend.pipeline.gpu_memory import release_gpu_memory
 from backend.pipeline.remixing import (
     compute_video_keep_ranges,
@@ -28,6 +28,29 @@ if TYPE_CHECKING:
 logger = get_logger("dubstudio.orchestrator")
 
 
+async def _reuse_existing_stems(video_path, job_dir) -> "SeparationResult | None":
+    """Skip Demucs on retry when Stage 1 outputs are already on disk."""
+    stems = job_dir / "stems"
+    needed = {
+        "extracted": stems / "original_audio.wav",
+        "vocals": stems / "vocals.wav",
+        "vocals16": stems / "vocals_16k.wav",
+        "bg": stems / "background.wav",
+        "meta": job_dir / "timeline_meta.json",
+    }
+    if not all(p.exists() and p.stat().st_size > 0 for p in needed.values()):
+        return None
+    meta = await probe_media(video_path)
+    return SeparationResult(
+        media_meta=meta,
+        extracted_wav=needed["extracted"],
+        vocals_wav=needed["vocals"],
+        vocals_16k_wav=needed["vocals16"],
+        background_wav=needed["bg"],
+        timeline_meta_path=needed["meta"],
+    )
+
+
 async def execute_phase1_analyze_and_translate(
     job_id: str,
     manager: "JobManager",
@@ -47,15 +70,19 @@ async def execute_phase1_analyze_and_translate(
         2.0,
         "Stage 1/5: Extracting audio, video filmstrip & separating vocals/BGM stems...",
     )
-    sep = await run_audio_extraction_and_separation(video_path, job_dir, on_progress=report)
+    sep = await _reuse_existing_stems(video_path, job_dir)
+    if sep is not None:
+        await report(22.0, "Reusing previously separated vocal/BGM stems (Stage 1 already complete).")
+    else:
+        sep = await run_audio_extraction_and_separation(video_path, job_dir, on_progress=report)
 
     job.video_duration_sec = sep.media_meta.duration_sec
     job.video_width = sep.media_meta.width
     job.video_height = sep.media_meta.height
     job.video_fps = sep.media_meta.fps or 30.0
-    job.artifacts["vocals_wav"] = str(sep.vocals_wav.relative_to(job_dir))
-    job.artifacts["background_wav"] = str(sep.background_wav.relative_to(job_dir))
-    job.artifacts["timeline_meta"] = str(sep.timeline_meta_path.relative_to(job_dir))
+    job.artifacts["vocals_wav"] = sep.vocals_wav.relative_to(job_dir).as_posix()
+    job.artifacts["background_wav"] = sep.background_wav.relative_to(job_dir).as_posix()
+    job.artifacts["timeline_meta"] = sep.timeline_meta_path.relative_to(job_dir).as_posix()
     manager.save_job(job)
 
     # --- Stage 2: Bilingual ASR (Chinese & English), Diarization & Clean Reference Extraction ---
@@ -175,11 +202,11 @@ async def execute_phase2_synthesize_and_remix(
         on_progress=report,
     )
 
-    job.artifacts["dubbed_video"] = str(remix.dubbed_video_path.relative_to(job_dir))
-    job.artifacts["mixed_audio"] = str(remix.mixed_audio_path.relative_to(job_dir))
-    job.artifacts["khmer_vocals"] = str(remix.khmer_vocals_path.relative_to(job_dir))
-    job.artifacts["srt"] = str(remix.srt_path.relative_to(job_dir))
-    job.artifacts["ass"] = str(remix.ass_path.relative_to(job_dir))
+    job.artifacts["dubbed_video"] = remix.dubbed_video_path.relative_to(job_dir).as_posix()
+    job.artifacts["mixed_audio"] = remix.mixed_audio_path.relative_to(job_dir).as_posix()
+    job.artifacts["khmer_vocals"] = remix.khmer_vocals_path.relative_to(job_dir).as_posix()
+    job.artifacts["srt"] = remix.srt_path.relative_to(job_dir).as_posix()
+    job.artifacts["ass"] = remix.ass_path.relative_to(job_dir).as_posix()
     srt_segs = job.segments
     keep_ranges, has_edits = compute_video_keep_ranges(
         duration_sec=media_meta.duration_sec or job.video_duration_sec or 0.2,

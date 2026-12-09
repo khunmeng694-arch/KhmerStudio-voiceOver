@@ -37,9 +37,17 @@ def resolve_binary(name: str) -> Optional[str]:
     found = shutil.which(name)
     if found:
         return found
-    for candidate in (_PROJECT_ROOT / "bin" / name, _PROJECT_ROOT / ".venv" / "bin" / name):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+
+    names = [f"{name}.exe", name] if os.name == "nt" else [name]
+    search_dirs = [
+        _PROJECT_ROOT / "bin",
+        _PROJECT_ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin"),
+    ]
+    for directory in search_dirs:
+        for fname in names:
+            candidate = directory / fname
+            if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+                return str(candidate)
     return None
 
 
@@ -66,6 +74,8 @@ def has_ffmpeg_filter(filter_name: str) -> bool:
             [ffmpeg_bin, "-hide_banner", "-filters"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10.0,
             check=False,
         )
@@ -88,35 +98,63 @@ class MediaMetadata:
     audio_sample_rate: int
 
 
+def _run_cmd_sync(cmd: List[str], timeout_sec: Optional[float] = None) -> tuple[int, bytes, bytes]:
+    """Blocking subprocess fallback used on Windows if a SelectorEventLoop is active."""
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout_sec,
+            check=False,
+        )
+        return res.returncode, res.stdout, res.stderr
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegError(f"Command timed out after {timeout_sec}s: {' '.join(cmd)}") from exc
+
+
 async def run_cmd(cmd: List[str], timeout_sec: Optional[float] = None) -> tuple[str, str]:
     """Run an external binary asynchronously without blocking the FastAPI event loop."""
     if cmd and cmd[0] in {"ffmpeg", "ffprobe"}:
         binary = resolve_binary(cmd[0])
         if binary is None:
-            raise FFmpegError(
-                f"`{cmd[0]}` was not found. Install it (`sudo apt-get install ffmpeg`) "
-                f"or place a static build at {_PROJECT_ROOT / 'bin' / cmd[0]}."
-            )
+            if os.name == "nt":
+                hint = (
+                    "Install it (`winget install Gyan.FFmpeg`) "
+                    f"or place `{cmd[0]}.exe` in {_PROJECT_ROOT / 'bin'}."
+                )
+            else:
+                hint = (
+                    "Install it (`sudo apt-get install ffmpeg`) "
+                    f"or place a static build at {_PROJECT_ROOT / 'bin' / cmd[0]}."
+                )
+            raise FFmpegError(f"`{cmd[0]}` was not found. {hint}")
         cmd = [binary, *cmd[1:]]
     logger.debug("Executing command: %s", " ".join(cmd))
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
     try:
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
-    except asyncio.TimeoutError as exc:
-        proc.kill()
-        await proc.communicate()
-        raise FFmpegError(f"Command timed out after {timeout_sec}s: {' '.join(cmd)}") from exc
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except NotImplementedError:
+        # Windows SelectorEventLoop (e.g. under certain reloaders) does not support subprocess pipes.
+        returncode, stdout_bytes, stderr_bytes = await asyncio.to_thread(_run_cmd_sync, cmd, timeout_sec)
+    else:
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            await proc.communicate()
+            raise FFmpegError(f"Command timed out after {timeout_sec}s: {' '.join(cmd)}") from exc
+        returncode = proc.returncode
 
     stdout = stdout_bytes.decode("utf-8", errors="replace")
     stderr = stderr_bytes.decode("utf-8", errors="replace")
 
-    if proc.returncode != 0:
+    if returncode != 0:
         tail = "\n".join(stderr.strip().splitlines()[-20:])
-        raise FFmpegError(f"Command failed (exit {proc.returncode}): {' '.join(cmd)}\n{tail}")
+        raise FFmpegError(f"Command failed (exit {returncode}): {' '.join(cmd)}\n{tail}")
     return stdout, stderr
 
 

@@ -124,6 +124,7 @@
     progressPctText: $("progressPctText"),
     errorBanner: $("errorBanner"),
     errorDetailText: $("errorDetailText"),
+    retryJobBtn: $("retryJobBtn"),
 
     // Side-by-side Master Comparison Drawer
     previewSection: $("previewSection"),
@@ -442,10 +443,11 @@
       const llmReady = Boolean(
         data.providers_configured?.gemini || data.providers_configured?.openai_compatible
       );
+      const llmLabel = data.llm_status_label || (llmReady ? "Ready" : "Set Key");
       badges.push(
-        `<span class="pill ${llmReady ? "pill-ok" : "pill-warn"}">LLM: ${
-          llmReady ? "Ready" : "Set Key"
-        }</span>`
+        `<span class="pill ${llmReady ? "pill-ok" : "pill-warn"}">LLM: ${escapeHtml(
+          llmLabel
+        )}</span>`
       );
       if (data.voice_presets_count) {
         badges.push(`<span class="pill pill-accent">${data.voice_presets_count} Khmer Voices</span>`);
@@ -654,6 +656,26 @@
       const job = await res.json();
       resetProjectViewCaches();
       activateJobTracking(job);
+    }
+  });
+
+  el.retryJobBtn?.addEventListener("click", async () => {
+    if (!currentJob) return;
+    el.retryJobBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(currentJob.job_id)}/retry`, { method: "POST" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || "Retry failed");
+      }
+      const job = await res.json();
+      resetProjectViewCaches();
+      activateJobTracking(job);
+      refreshRecentJobsList();
+    } catch (err) {
+      alert(`Could not retry job: ${err.message}`);
+    } finally {
+      el.retryJobBtn.disabled = false;
     }
   });
 
@@ -1389,6 +1411,11 @@
     const val = el.inspPresetSelect.value || "";
     if (val.startsWith("preset:")) {
       const pid = val.slice(7);
+      const found = voicePresets.find((p) => p.id === pid);
+      if (found && !found.preview_url) {
+        showNotice("Preset uses VoxCPM2 Voice Design — click '⟳ Regenerate Clip' to synthesize a sample.");
+        return;
+      }
       auditionUrl(`/api/voice-presets/${encodeURIComponent(pid)}/audio`);
     }
   });

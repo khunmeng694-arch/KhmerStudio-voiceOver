@@ -68,7 +68,7 @@ if [ "${SKIP_OLLAMA:-0}" != "1" ] && [ "${TRANSLATION_PROVIDER_VAL}" = "openai_c
     OLLAMA_HOST="${OLLAMA_HOST:-${OLLAMA_HOST_PORT}}" \
     OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-4}" \
     OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}" \
-    OLLAMA_https://www.w3schools.com/css/css_grid.aspKEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-0}" \
+    OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-0}" \
     OLLAMA_KV_CACHE_TYPE="${OLLAMA_KV_CACHE_TYPE:-q8_0}" \
       ollama serve >>storage/ollama.log 2>&1 &
     OLLAMA_PID=$!

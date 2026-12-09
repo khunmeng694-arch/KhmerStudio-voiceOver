@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import importlib.util
-import re
 from pathlib import Path
+import re
+import sys
 from typing import AsyncIterator, List, Optional, Tuple
 from urllib.parse import quote
 
 import aiofiles
+import httpx
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 from fastapi import (
     FastAPI,
     File,
@@ -44,13 +50,17 @@ from backend.models import (
     resolve_default_tts_mode,
 )
 from backend.pipeline.audio_separation import ensure_timeline_metadata
+from backend.pipeline.translator import (
+    _is_ollama_endpoint,
+    _ollama_model_matches,
+    _ollama_root_url,
+)
 from backend.pipeline.tts_cloning import get_voice_preset_record, list_voice_presets
 from backend.utils.ffmpeg_utils import has_ffmpeg_filter, resolve_binary
 from backend.utils.logging_utils import get_logger
 
 logger = get_logger("dubstudio.api")
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 ALLOWED_AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".webm"}
@@ -205,6 +215,35 @@ async def health_check():
         pass
 
     local_llm = "localhost" in settings.openai_base_url or "127.0.0.1" in settings.openai_base_url
+    openai_compat_ready = bool(settings.openai_api_key) or local_llm
+    ollama_reachable: Optional[bool] = None
+    ollama_model_ready: Optional[bool] = None
+    llm_status_label = "Ready" if (settings.gemini_api_key or openai_compat_ready) else "Set Key"
+
+    if _is_ollama_endpoint():
+        ollama_reachable = False
+        ollama_model_ready = False
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as hc:
+                resp = await hc.get(f"{_ollama_root_url()}/api/tags")
+                if resp.status_code < 400:
+                    ollama_reachable = True
+                    models = resp.json().get("models") or []
+                    names = [str(m.get("name") or m.get("model") or "") for m in models if isinstance(m, dict)]
+                    ollama_model_ready = any(_ollama_model_matches(n, settings.openai_model) for n in names)
+        except Exception:
+            ollama_reachable = False
+            ollama_model_ready = False
+
+        if settings.translation_provider.strip().lower() == "openai_compatible":
+            openai_compat_ready = bool(ollama_reachable and ollama_model_ready)
+            if not ollama_reachable:
+                llm_status_label = "Ollama Offline"
+            elif not ollama_model_ready:
+                llm_status_label = f"Pull {settings.openai_model}"
+            else:
+                llm_status_label = f"Ollama ({settings.openai_model})"
+
     presets = list_voice_presets()
     return {
         "status": "ok",
@@ -219,6 +258,9 @@ async def health_check():
         "default_source_language": resolve_default_source_language().value,
         "default_translation_tone": resolve_default_translation_tone().value,
         "translation_provider": settings.translation_provider,
+        "llm_status_label": llm_status_label,
+        "ollama_reachable": ollama_reachable,
+        "ollama_model_ready": ollama_model_ready,
         "max_upload_size_mb": settings.max_upload_size_mb,
         "max_voice_upload_size_mb": settings.max_voice_upload_size_mb,
         "khmer_syllables_per_sec": settings.khmer_syllables_per_sec,
@@ -227,7 +269,7 @@ async def health_check():
         "emotions": [e.value for e in EmotionEnum],
         "providers_configured": {
             "gemini": bool(settings.gemini_api_key),
-            "openai_compatible": bool(settings.openai_api_key) or local_llm,
+            "openai_compatible": openai_compat_ready,
             "camb_mars8": bool(settings.camb_api_key),
             "elevenlabs": bool(settings.elevenlabs_api_key),
         },
@@ -258,6 +300,11 @@ async def stream_voice_preset_audio(request: Request, preset_id: str):
     if not rec:
         raise HTTPException(status_code=404, detail=f"Voice preset '{preset_id}' not found.")
     wav_path: Path = rec["wav_path"]
+    if not wav_path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Reference WAV for preset '{preset_id}' has not been generated yet (uses VoxCPM2 Voice Design).",
+        )
     return _stream_media_with_range(request, wav_path, media_type="audio/wav")
 
 
@@ -320,6 +367,17 @@ async def get_job_status(job_id: str):
         return job_manager.get_job(job_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/retry", response_model=JobState)
+async def retry_failed_job(job_id: str):
+    """Re-queue a failed/interrupted job without re-uploading (reuses finished Stage 1 stems)."""
+    try:
+        return await job_manager.retry_job(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/jobs/{job_id}/timeline", response_model=TimelineDataResponse)
@@ -639,3 +697,9 @@ async def serve_frontend_index():
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="Frontend index.html not found.")
     return FileResponse(index_file, media_type="text/html; charset=utf-8")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host=settings.app_host, port=settings.app_port)

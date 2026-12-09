@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -31,9 +33,18 @@ ProgressCallback = Callable[[float, str], Awaitable[None]]
 # Number of previous segments sent as read-only context with each batch.
 _CONTEXT_WINDOW = 3
 
+# Per-job fallback state when running in `gemini_with_ollama_fallback` mode.
+_ollama_fallback_used = False
+_gemini_disabled_for_job = False
+
+# Pacing state to keep Gemini requests within free-tier RPM limits.
+_gemini_rate_lock: Optional[asyncio.Lock] = None
+_gemini_last_request_ts: float = 0.0
+
 
 class TranslationConfigError(RuntimeError):
     """Non-retryable translation failure (missing key, LLM server unreachable, model not pulled)."""
+
 
 TONE_GUIDELINES: Dict[str, str] = {
     TranslationToneEnum.CONVERSATIONAL.value: (
@@ -136,13 +147,83 @@ def _parse_translation_map(data: Dict[str, Any]) -> Dict[int, Tuple[str, Optiona
 
 
 def _active_provider() -> str:
-    """Resolve the effective LLM provider (mirrors the Gemini -> OpenAI-compatible key fallback)."""
+    """Resolve the effective LLM provider."""
     provider = (settings.translation_provider or "gemini").strip().lower()
     if provider == "openai_compatible":
         return "openai_compatible"
+    if provider == "gemini_with_ollama_fallback":
+        return "gemini_with_ollama_fallback" if settings.gemini_api_key else "openai_compatible"
     if provider == "gemini" and not settings.gemini_api_key and settings.openai_api_key:
         return "openai_compatible"
     return "gemini"
+
+
+def _active_model_label() -> str:
+    provider = _active_provider()
+    if provider == "openai_compatible":
+        return settings.openai_model
+    if provider == "gemini_with_ollama_fallback":
+        return f"{settings.gemini_model} (fallback: {settings.openai_model})"
+    return settings.gemini_model
+
+
+def _is_gemini_hard_disable_error(exc: Exception) -> bool:
+    """Errors where retrying Gemini during this job will not help (auth, bad model, daily quota)."""
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "api_key_invalid",
+            "api key",
+            "permission_denied",
+            "401",
+            "403",
+            "404",
+            "not found",
+            "perday",
+            "requestsperday",
+            "daily",
+        )
+    )
+
+
+def _is_gemini_rate_limit_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(token in msg for token in ("429", "resource_exhausted", "quota", "rate limit"))
+
+
+def _extract_retry_delay_sec(exc: Exception) -> Optional[float]:
+    msg = str(exc)
+    match = re.search(r"retry in\s+(\d+(?:\.\d+)?)s", msg, flags=re.IGNORECASE)
+    if not match:
+        match = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", msg, flags=re.IGNORECASE)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
+
+
+async def _wait_for_gemini_slot() -> None:
+    """Pace Gemini requests using `GEMINI_MIN_INTERVAL_SEC` (e.g. 13s for 5 RPM free tier)."""
+    global _gemini_rate_lock, _gemini_last_request_ts
+    min_interval = settings.gemini_min_interval_sec
+    if min_interval <= 0:
+        return
+    if _gemini_rate_lock is None:
+        _gemini_rate_lock = asyncio.Lock()
+    async with _gemini_rate_lock:
+        now = time.monotonic()
+        if _gemini_last_request_ts > 0:
+            wait_sec = min_interval - (now - _gemini_last_request_ts)
+            if wait_sec > 0:
+                logger.info(
+                    "Pacing Gemini request: waiting %.1fs to stay within RPM limit...",
+                    wait_sec,
+                )
+                await asyncio.sleep(wait_sec)
+        _gemini_last_request_ts = time.monotonic()
 
 
 def _is_local_base_url() -> bool:
@@ -165,6 +246,12 @@ def _use_ollama_native_api() -> bool:
     if mode in {"1", "true", "yes", "on"}:
         return True
     return _is_ollama_endpoint()
+
+
+def _ollama_start_hint() -> str:
+    if os.name == "nt":
+        return "Start Ollama (or launch via `.\\run.bat` / `.\\run.ps1`) after installing from https://ollama.com/download"
+    return "Start it with: OLLAMA_NUM_PARALLEL=4 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KEEP_ALIVE=0 ollama serve"
 
 
 def _ollama_root_url() -> str:
@@ -204,6 +291,14 @@ async def _call_gemini_json(
             "Set GEMINI_API_KEY or switch TRANSLATION_PROVIDER=openai_compatible (e.g. local Ollama)."
         )
 
+    await _wait_for_gemini_slot()
+
+    # Cap each Gemini call (default 90s) so a stalled connection triggers Ollama fallback.
+    try:
+        gemini_timeout = max(15.0, float(os.getenv("GEMINI_TIMEOUT_SEC", "90")))
+    except ValueError:
+        gemini_timeout = 90.0
+
     try:
         from google import genai
         from google.genai import types
@@ -212,20 +307,27 @@ async def _call_gemini_json(
         types = None  # type: ignore[assignment]
 
     if genai is not None and types is not None:
-        gclient = genai.Client(
-            api_key=settings.gemini_api_key,
-            vertexai=False,
-        )
-        async with gclient.aio as aclient:
-            response = await aclient.models.generate_content(
-                model=settings.gemini_model,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    response_mime_type="application/json",
-                    temperature=0.35,
-                ),
+        async def _run_sdk_call() -> Any:
+            gclient = genai.Client(
+                api_key=settings.gemini_api_key,
+                vertexai=False,
             )
+            async with gclient.aio as aclient:
+                return await aclient.models.generate_content(
+                    model=settings.gemini_model,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        response_mime_type="application/json",
+                        temperature=0.35,
+                    ),
+                )
+
+        try:
+            response = await asyncio.wait_for(_run_sdk_call(), timeout=gemini_timeout)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(f"Gemini request timed out after {gemini_timeout:.0f}s.") from exc
+
         raw_text = (getattr(response, "text", None) or "").strip()
         if not raw_text:
             raise RuntimeError("Gemini returned an empty response.")
@@ -244,11 +346,15 @@ async def _call_gemini_json(
         "x-goog-api-key": settings.gemini_api_key,
         "Content-Type": "application/json",
     }
-    if client is None:
-        async with _new_http_client() as own_client:
-            resp = await own_client.post(url, headers=headers, json=payload)
-    else:
-        resp = await client.post(url, headers=headers, json=payload)
+    try:
+        if client is None:
+            async with _new_http_client() as own_client:
+                resp = await own_client.post(url, headers=headers, json=payload, timeout=gemini_timeout)
+        else:
+            resp = await client.post(url, headers=headers, json=payload, timeout=gemini_timeout)
+    except httpx.TimeoutException as exc:
+        raise RuntimeError(f"Gemini REST request timed out after {gemini_timeout:.0f}s.") from exc
+
     if resp.status_code >= 400:
         raise RuntimeError(f"Gemini API error ({resp.status_code}): {resp.text[:500]}")
     body = resp.json()
@@ -302,8 +408,7 @@ async def _call_ollama_native_json(
             resp = await client.post(url, json=payload)
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise TranslationConfigError(
-            f"Cannot reach Ollama at {_ollama_root_url()} ({exc}). Start it with: "
-            "OLLAMA_NUM_PARALLEL=4 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KEEP_ALIVE=0 ollama serve"
+            f"Cannot reach Ollama at {_ollama_root_url()} ({exc}). {_ollama_start_hint()}"
         ) from exc
 
     if resp.status_code == 404:
@@ -372,9 +477,66 @@ async def _invoke_llm_json(
     user_prompt: str,
     client: Optional[httpx.AsyncClient] = None,
 ) -> Dict[str, Any]:
-    if _active_provider() == "openai_compatible":
+    global _ollama_fallback_used, _gemini_disabled_for_job, _gemini_last_request_ts
+
+    provider = _active_provider()
+    if provider == "openai_compatible":
         return await _call_openai_compatible_json(system_prompt, user_prompt, client)
-    return await _call_gemini_json(system_prompt, user_prompt, client)
+
+    if provider == "gemini_with_ollama_fallback":
+        if not _gemini_disabled_for_job:
+            try:
+                data = await _call_gemini_json(system_prompt, user_prompt, client)
+                logger.info("Translated request via Gemini (%s).", settings.gemini_model)
+                return data
+            except Exception as exc:
+                if _is_gemini_hard_disable_error(exc):
+                    _gemini_disabled_for_job = True
+                    logger.warning(
+                        "Gemini auth/model/daily-quota error (%s); switching remaining batches to local Ollama.",
+                        exc,
+                    )
+                elif _is_gemini_rate_limit_error(exc):
+                    retry_sec = _extract_retry_delay_sec(exc)
+                    if retry_sec is not None and retry_sec <= 70.0:
+                        wait_sec = retry_sec + 1.0
+                        logger.warning(
+                            "Gemini hit RPM limit (429); sleeping %.1fs before retrying Gemini once...",
+                            wait_sec,
+                        )
+                        await asyncio.sleep(wait_sec)
+                        _gemini_last_request_ts = 0.0
+                        try:
+                            data = await _call_gemini_json(system_prompt, user_prompt, client)
+                            logger.info("Translated request via Gemini (%s) after 429 retry.", settings.gemini_model)
+                            return data
+                        except Exception as retry_exc:
+                            if _is_gemini_hard_disable_error(retry_exc) or _is_gemini_rate_limit_error(retry_exc):
+                                _gemini_disabled_for_job = True
+                            logger.warning(
+                                "Gemini retry still failed (%s); falling back to local Ollama.",
+                                retry_exc,
+                            )
+                    else:
+                        _gemini_disabled_for_job = True
+                        logger.warning(
+                            "Gemini quota/rate-limit error (%s); switching remaining batches to local Ollama.",
+                            exc,
+                        )
+                else:
+                    logger.warning(
+                        "Gemini failed (%s); falling back to local Ollama for this request.",
+                        exc,
+                    )
+
+        _ollama_fallback_used = True
+        data = await _call_openai_compatible_json(system_prompt, user_prompt, client)
+        logger.info("Translated request via local Ollama fallback (%s).", settings.openai_model)
+        return data
+
+    data = await _call_gemini_json(system_prompt, user_prompt, client)
+    logger.info("Translated request via Gemini (%s).", settings.gemini_model)
+    return data
 
 
 async def _preflight_local_llm(client: httpx.AsyncClient) -> None:
@@ -386,8 +548,7 @@ async def _preflight_local_llm(client: httpx.AsyncClient) -> None:
         resp = await client.get(f"{root}/api/tags", timeout=10.0)
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise TranslationConfigError(
-            f"Cannot reach Ollama at {root} ({exc}). Start it with: "
-            "OLLAMA_NUM_PARALLEL=4 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KEEP_ALIVE=0 ollama serve"
+            f"Cannot reach Ollama at {root} ({exc}). {_ollama_start_hint()}"
         ) from exc
     if resp.status_code >= 400:
         logger.warning("Ollama /api/tags returned %d; skipping model pre-check.", resp.status_code)
@@ -404,17 +565,24 @@ async def _preflight_local_llm(client: httpx.AsyncClient) -> None:
 async def unload_local_llm_from_vram(client: Optional[httpx.AsyncClient] = None) -> None:
     """Ask Ollama to evict the translation model (`keep_alive: 0`) so Stage 4 gets the full GPU.
 
-    Safe to call at any time: it is a no-op for cloud providers / non-Ollama endpoints and never raises.
+    Safe to call at any time: it is a no-op when Ollama was not used and never raises.
     """
+    global _ollama_fallback_used
+
     if not settings.ollama_unload_after_translation:
         return
-    if _active_provider() != "openai_compatible" or not _is_ollama_endpoint():
+    provider = _active_provider()
+    used_ollama = (provider == "openai_compatible") or (
+        provider == "gemini_with_ollama_fallback" and _ollama_fallback_used
+    )
+    if not used_ollama or not _is_ollama_endpoint():
         return
     if client is None:
         async with _new_http_client() as own_client:
             await unload_local_llm_from_vram(own_client)
         return
 
+    _ollama_fallback_used = False
     root = _ollama_root_url()
     model = settings.openai_model
     try:
@@ -716,10 +884,16 @@ async def run_duration_aware_translation(
 ) -> List[TranscriptSegment]:
     """Translate Chinese/English segments into natural, syllable-constrained Khmer.
 
-    Batches of `TRANSLATION_BATCH_SIZE` (default 25) lines are sent concurrently, bounded by
-    `TRANSLATION_CONCURRENCY` (default 4, matching `OLLAMA_NUM_PARALLEL=4`). When finished, the local
-    Ollama model is evicted from VRAM so Stage 4 (VoxCPM2) gets the whole 8GB GPU.
+    Batches of `TRANSLATION_BATCH_SIZE` lines are sent concurrently, bounded by
+    `TRANSLATION_CONCURRENCY`. In `gemini_with_ollama_fallback` mode, Gemini calls are paced by
+    `GEMINI_MIN_INTERVAL_SEC` to avoid hitting free-tier RPM limits; local Ollama is only loaded
+    on demand if Gemini fails, and evicted from VRAM before Stage 4 (VoxCPM2).
     """
+    global _ollama_fallback_used, _gemini_disabled_for_job, _gemini_rate_lock
+    _ollama_fallback_used = False
+    _gemini_disabled_for_job = False
+    _gemini_rate_lock = asyncio.Lock()
+
     system_prompt = _build_system_prompt(tone)
     total = len(segments)
     batch_size = settings.translation_batch_size
@@ -745,13 +919,14 @@ async def run_duration_aware_translation(
     failed_ids: List[int] = []
 
     logger.info(
-        "Translating %d segment(s) in %d batch(es) of <=%d with concurrency=%d (provider=%s, model=%s).",
+        "Translating %d segment(s) in %d batch(es) of <=%d with concurrency=%d (provider=%s, model=%s, gemini_interval=%.1fs).",
         total,
         len(batches),
         batch_size,
         concurrency,
         _active_provider(),
-        settings.openai_model if _active_provider() == "openai_compatible" else settings.gemini_model,
+        _active_model_label(),
+        settings.gemini_min_interval_sec,
     )
 
     async def _run_batch(start_idx: int, batch: List[TranscriptSegment], client: httpx.AsyncClient) -> None:
@@ -800,7 +975,7 @@ async def run_duration_aware_translation(
             if len(failed_ids) > total * 0.5:
                 raise RuntimeError(
                     f"Translation failed for {len(failed_ids)}/{total} segments. Check the LLM server logs "
-                    f"and model ({settings.openai_model if _active_provider() == 'openai_compatible' else settings.gemini_model})."
+                    f"and model ({_active_model_label()})."
                 )
             if failed_ids:
                 logger.warning(
@@ -813,7 +988,7 @@ async def run_duration_aware_translation(
                 await on_progress(59.0, "Checking Khmer syllable timing fit against timeline slots...")
             await _refine_overlong_segments(segments, system_prompt, client, semaphore)
         finally:
-            # Always free VRAM for Stage 4, even if translation failed or was cancelled.
+            # Always free VRAM for Stage 4 if Ollama was used, even on failure or cancellation.
             await unload_local_llm_from_vram(client)
 
     save_editable_script_artifacts(segments, job_dir)

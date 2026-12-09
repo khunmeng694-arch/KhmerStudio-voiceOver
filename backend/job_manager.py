@@ -375,6 +375,23 @@ class JobManager:
         await self.broadcast(job_id)
         return job
 
+    async def retry_job(self, job_id: str) -> JobState:
+        """Re-queue a failed job. Phase 1 resumes (reusing Stage 1 stems); jobs that already have
+        Khmer segments re-run Phase 2."""
+        async with self._get_lock(job_id):
+            job = self.get_job(job_id)
+            if job.stage != JobStage.FAILED:
+                raise ValueError(f"Only failed jobs can be retried (current stage: {job.stage.value}).")
+            has_script = bool(job.segments) and any((s.km_text or "").strip() for s in job.segments)
+            phase: QueuePhase = "phase2" if has_script and job.artifacts.get("script_json") else "phase1"
+            job.error_detail = None
+            job.stage = JobStage.QUEUED
+            job.status_message = f"Retry queued ({'render' if phase == 'phase2' else 'analysis & translation'})..."
+            self.save_job(job)
+        await self._queue.put((job_id, phase))
+        await self.broadcast(job_id)
+        return job
+
     async def regenerate_single_clip(
         self,
         job_id: str,
@@ -503,7 +520,7 @@ class JobManager:
             profile = CustomVoiceProfile(
                 voice_id=voice_id,
                 name=display_name,
-                audio_relpath=str(clean_wav.relative_to(job_dir)),
+                audio_relpath=clean_wav.relative_to(job_dir).as_posix(),
                 duration_sec=dur_sec,
                 created_at=_utc_now_iso(),
             )

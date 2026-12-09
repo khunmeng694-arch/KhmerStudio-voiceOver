@@ -10,11 +10,19 @@ from typing import Literal
 try:
     from dotenv import load_dotenv
 
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
     load_dotenv()
 except ImportError:
     pass
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_project_path(raw: str) -> Path:
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = _PROJECT_ROOT / p
+    return p.resolve()
 
 
 def _env_str(key: str, default: str) -> str:
@@ -50,7 +58,7 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 TTSMode = Literal["local_voxcpm2", "cloud_camb", "cloud_elevenlabs"]
-TranslationProvider = Literal["gemini", "openai_compatible"]
+TranslationProvider = Literal["gemini", "openai_compatible", "gemini_with_ollama_fallback"]
 
 
 @dataclass
@@ -62,12 +70,12 @@ class Settings:
     app_port: int = field(default_factory=lambda: _env_int("APP_PORT", 8000))
     max_concurrent_jobs: int = field(default_factory=lambda: max(1, _env_int("MAX_CONCURRENT_JOBS", 1)))
     workspace_dir: Path = field(
-        default_factory=lambda: Path(_env_str("WORKSPACE_DIR", "./storage/jobs")).resolve()
+        default_factory=lambda: _resolve_project_path(_env_str("WORKSPACE_DIR", "./storage/jobs"))
     )
     voice_presets_dir: Path = field(
-        default_factory=lambda: Path(
-            _env_str("VOICE_PRESETS_DIR", str(_PROJECT_ROOT / "assets" / "voice_presets"))
-        ).resolve()
+        default_factory=lambda: _resolve_project_path(
+            _env_str("VOICE_PRESETS_DIR", "./assets/voice_presets")
+        )
     )
     max_upload_size_mb: int = field(default_factory=lambda: _env_int("MAX_UPLOAD_SIZE_MB", 1024))
     max_voice_upload_size_mb: int = field(default_factory=lambda: _env_int("MAX_VOICE_UPLOAD_SIZE_MB", 50))
@@ -104,6 +112,10 @@ class Settings:
     )
     gemini_api_key: str = field(default_factory=lambda: _env_str("GEMINI_API_KEY", ""))
     gemini_model: str = field(default_factory=lambda: _env_str("GEMINI_MODEL", "gemini-2.5-flash"))
+    gemini_model: str = field(default_factory=lambda: _env_str("GEMINI_MODEL", "gemini-2.5-flash"))
+    gemini_min_interval_sec: float = field(
+        default_factory=lambda: max(0.0, _env_float("GEMINI_MIN_INTERVAL_SEC", 13.0))
+    )
     openai_api_key: str = field(default_factory=lambda: _env_str("OPENAI_API_KEY", ""))
     openai_base_url: str = field(
         default_factory=lambda: _env_str("OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -116,7 +128,7 @@ class Settings:
     translation_batch_size: int = field(
         default_factory=lambda: min(60, max(1, _env_int("TRANSLATION_BATCH_SIZE", 25)))
     )
-    # Concurrent LLM requests; match Ollama's OLLAMA_NUM_PARALLEL.
+    # Concurrent LLM requests; match Ollama's OLLAMA_NUM_PARALLEL or Gemini tier limits.
     translation_concurrency: int = field(
         default_factory=lambda: min(16, max(1, _env_int("TRANSLATION_CONCURRENCY", 4)))
     )
@@ -145,6 +157,8 @@ class Settings:
     voxcpm2_device: str = field(default_factory=lambda: _env_str("VOXCPM2_DEVICE", "auto"))
     voxcpm2_cfg_value: float = field(default_factory=lambda: _env_float("VOXCPM2_CFG_VALUE", 2.0))
     voxcpm2_timesteps: int = field(default_factory=lambda: max(1, _env_int("VOXCPM2_TIMESTEPS", 8)))
+    # auto | true | false (auto disables torch.compile on Windows when Triton is absent)
+    voxcpm2_optimize: str = field(default_factory=lambda: _env_str("VOXCPM2_OPTIMIZE", "auto").lower())
 
     camb_api_key: str = field(default_factory=lambda: _env_str("CAMB_API_KEY", ""))
     camb_api_base_url: str = field(
@@ -169,7 +183,10 @@ class Settings:
     bgm_duck_ratio: float = field(default_factory=lambda: _env_float("BGM_DUCK_RATIO", 4.0))
     khmer_font_name: str = field(default_factory=lambda: _env_str("KHMER_FONT_NAME", "Noto Sans Khmer"))
     khmer_fonts_dir: str = field(
-        default_factory=lambda: _env_str("KHMER_FONTS_DIR", "/usr/share/fonts/truetype/noto")
+        default_factory=lambda: _env_str(
+            "KHMER_FONTS_DIR",
+            "" if os.name == "nt" else "/usr/share/fonts/truetype/noto",
+        )
     )
 
     def ensure_dirs(self) -> None:

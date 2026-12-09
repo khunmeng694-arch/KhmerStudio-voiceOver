@@ -6,7 +6,10 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import importlib.util
+import os
 import re
+import site
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
@@ -84,9 +87,64 @@ def _free_gpu_memory(stage: Optional[str] = None) -> None:
     release_gpu_memory(stage)
 
 
+_WINDOWS_DLL_DIR_HANDLES: List[object] = []
+_REGISTERED_WINDOWS_DLL_DIRS: set[str] = set()
+
+
 def _preload_pip_nvidia_libs() -> None:
-    """Preload pip-installed cuDNN / cuBLAS shared libraries if present in `.venv` so
-    `ctranslate2` (`faster-whisper`) works on local Linux GPUs without system `/usr/local/cuda`."""
+    """Expose pip-installed cuDNN / cuBLAS shared libraries if present in `.venv` so
+    `ctranslate2` (`faster-whisper`) works on CUDA GPUs without a separate system CUDA/cuDNN install."""
+    if os.name == "nt":
+        candidate_dirs: List[Path] = []
+        for pkg in (
+            "nvidia.cublas.bin",
+            "nvidia.cudnn.bin",
+            "nvidia.cuda_runtime.bin",
+            "nvidia.nvrtc.bin",
+        ):
+            try:
+                spec = importlib.util.find_spec(pkg)
+                if spec and spec.submodule_search_locations:
+                    candidate_dirs.append(Path(next(iter(spec.submodule_search_locations))))
+            except Exception:
+                pass
+
+        # Also scan site-packages/nvidia/*/bin directly (namespace packages on Windows).
+        site_roots: List[Path] = []
+        try:
+            site_roots.extend(Path(p) for p in site.getsitepackages())
+        except Exception:
+            pass
+        site_roots.append(Path(sys.prefix) / "Lib" / "site-packages")
+        for root in site_roots:
+            nvidia_root = root / "nvidia"
+            if nvidia_root.is_dir():
+                for bin_dir in sorted(nvidia_root.glob("*/bin")):
+                    if bin_dir.is_dir():
+                        candidate_dirs.append(bin_dir)
+
+        path_entries = os.environ.get("PATH", "").split(os.pathsep)
+        path_lower = {p.lower() for p in path_entries if p}
+        add_dll_dir = getattr(os, "add_dll_directory", None)
+
+        for dll_dir in candidate_dirs:
+            resolved = str(dll_dir.resolve())
+            key = resolved.lower()
+            if key in _REGISTERED_WINDOWS_DLL_DIRS or not dll_dir.is_dir():
+                continue
+            _REGISTERED_WINDOWS_DLL_DIRS.add(key)
+            if callable(add_dll_dir):
+                try:
+                    _WINDOWS_DLL_DIR_HANDLES.append(add_dll_dir(resolved))
+                except OSError:
+                    pass
+            if key not in path_lower:
+                path_entries.insert(0, resolved)
+                path_lower.add(key)
+        os.environ["PATH"] = os.pathsep.join(path_entries)
+        return
+
+    rtld_global = getattr(ctypes, "RTLD_GLOBAL", 0)
     for pkg, patterns in (
         ("nvidia.cublas.lib", ("libcublas.so*", "libcublasLt.so*")),
         ("nvidia.cudnn.lib", ("libcudnn.so*", "libcudnn_ops*.so*", "libcudnn_cnn*.so*")),
@@ -99,7 +157,7 @@ def _preload_pip_nvidia_libs() -> None:
             for pat in patterns:
                 for so_file in sorted(lib_dir.glob(pat)):
                     try:
-                        ctypes.CDLL(str(so_file), mode=ctypes.RTLD_GLOBAL)
+                        ctypes.CDLL(str(so_file), mode=rtld_global)
                     except OSError:
                         pass
         except Exception:
@@ -538,7 +596,7 @@ async def _extract_clean_speaker_references(
             SpeakerProfile(
                 speaker_id=speaker_id,
                 label=f"Speaker {spk_idx}",
-                reference_audio_relpath=str(clean_ref_path.relative_to(job_dir)),
+                reference_audio_relpath=clean_ref_path.relative_to(job_dir).as_posix(),
                 reference_duration_sec=ref_dur,
                 segment_count=len(spk_segs),
                 total_speech_sec=total_speech,

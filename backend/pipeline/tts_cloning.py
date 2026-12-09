@@ -20,7 +20,9 @@ import abc
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import importlib.util
 import json
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,7 +98,8 @@ def list_voice_presets() -> List[VoicePresetInfo]:
     for row in _load_raw_presets():
         pid = str(row["id"])
         audio_file = settings.voice_presets_dir / str(row.get("audio_file") or f"{pid}.wav")
-        if not audio_file.exists():
+        has_design_prompt = bool(str(row.get("voxcpm_design_prompt") or "").strip())
+        if not audio_file.exists() and not has_design_prompt:
             continue
         out.append(
             VoicePresetInfo(
@@ -108,7 +111,7 @@ def list_voice_presets() -> List[VoicePresetInfo]:
                 default_emotion=normalize_emotion(row.get("default_emotion")),
                 description=str(row.get("description") or ""),
                 duration_sec=float(row.get("duration_sec") or 7.5),
-                preview_url=f"/api/voice-presets/{pid}/audio",
+                preview_url=f"/api/voice-presets/{pid}/audio" if audio_file.exists() else "",
             )
         )
     return out
@@ -118,6 +121,7 @@ def get_voice_preset_record(preset_id: str) -> Optional[Dict[str, Any]]:
     for row in _load_raw_presets():
         if str(row.get("id")) == preset_id:
             wav_path = settings.voice_presets_dir / str(row.get("audio_file") or f"{preset_id}.wav")
+            has_design_prompt = bool(str(row.get("voxcpm_design_prompt") or "").strip())
             if wav_path.exists():
                 rec = dict(row)
                 rec["wav_path"] = wav_path
@@ -127,6 +131,11 @@ def get_voice_preset_record(preset_id: str) -> Optional[Dict[str, Any]]:
                     rec["is_synthetic"] = actual_sha == expected_sha
                 else:
                     rec["is_synthetic"] = False
+                return rec
+            if has_design_prompt:
+                rec = dict(row)
+                rec["wav_path"] = wav_path
+                rec["is_synthetic"] = True
                 return rec
     return None
 
@@ -285,6 +294,7 @@ class VoxCPM2LocalProvider(BaseTTSProvider):
 
     def __init__(self) -> None:
         self._model = None
+        self._optimized = False
         self._generated_since_flush = 0
         # Keep all VoxCPM2 load/generate/unload calls on one dedicated thread so torch.compile
         # CUDA Graph trees are never duplicated across default thread-pool workers and can be
@@ -325,34 +335,53 @@ class VoxCPM2LocalProvider(BaseTTSProvider):
                 # Older `voxcpm` builds without `optimize` / `device` kwargs.
                 return VoxCPM.from_pretrained(settings.voxcpm2_model_path, load_denoiser=False)
 
+        def _want_optimize() -> bool:
+            mode = (settings.voxcpm2_optimize or "auto").strip().lower()
+            if mode in {"1", "true", "yes", "on"}:
+                return True
+            if mode in {"0", "false", "no", "off"}:
+                return False
+            # PyTorch Inductor (`torch.compile`) requires Triton, which is unavailable by default on Windows.
+            if os.name == "nt":
+                return importlib.util.find_spec("triton") is not None
+            return True
+
+        use_optimize = _want_optimize()
         # Start from a clean allocator: Whisper/Pyannote/Ollama should all be gone by now.
         release_gpu_memory("pre-VoxCPM2 load")
         logger.info(
-            "Loading VoxCPM2 model from '%s' (device=%s, denoiser=off, timesteps=%d, cfg=%.2f)...",
+            "Loading VoxCPM2 model from '%s' (device=%s, optimize=%s, denoiser=off, timesteps=%d, cfg=%.2f)...",
             settings.voxcpm2_model_path,
             settings.voxcpm2_device,
+            use_optimize,
             settings.voxcpm2_timesteps,
             settings.voxcpm2_cfg_value,
         )
-        compile_err: Optional[str] = None
-        try:
-            self._model = _from_pretrained(optimize=True)
-        except Exception as exc:
-            compile_err = str(exc)
+        if use_optimize:
+            compile_err: Optional[str] = None
+            try:
+                self._model = _from_pretrained(optimize=True)
+                self._optimized = True
+            except Exception as exc:
+                compile_err = str(exc)
 
-        if compile_err is not None:
-            # Clear any partial GPU weights & compile graphs AFTER exiting the `except` block so
-            # Python no longer holds the failed exception traceback referencing GPU tensors.
-            logger.warning(
-                "VoxCPM2 load with torch.compile failed (%s); retrying with optimize=False...",
-                compile_err,
-            )
-            partial = self._model
-            self._model = None
-            unload_model_from_gpu(partial, stage="VoxCPM2 (retry)", reset_torch_compile=True)
-            partial = None
-            release_gpu_memory("VoxCPM2 (retry)", reset_torch_compile=True)
+            if compile_err is not None:
+                # Clear any partial GPU weights & compile graphs AFTER exiting the `except` block so
+                # Python no longer holds the failed exception traceback referencing GPU tensors.
+                logger.warning(
+                    "VoxCPM2 load with torch.compile failed (%s); retrying with optimize=False...",
+                    compile_err,
+                )
+                partial = self._model
+                self._model = None
+                self._optimized = False
+                unload_model_from_gpu(partial, stage="VoxCPM2 (retry)", reset_torch_compile=True)
+                partial = None
+                release_gpu_memory("VoxCPM2 (retry)", reset_torch_compile=True)
+                self._model = _from_pretrained(optimize=False)
+        else:
             self._model = _from_pretrained(optimize=False)
+            self._optimized = False
 
     async def prepare_targets(
         self,
@@ -388,6 +417,28 @@ class VoxCPM2LocalProvider(BaseTTSProvider):
                     "Installed `voxcpm` version does not support VoxCPM2 `reference_wav_path`. "
                     "Upgrade to VoxCPM 2.0+: `pip install -U 'voxcpm>=2.0.0'`."
                 ) from exc
+            except Exception as exc:
+                msg = str(exc).lower()
+                if self._optimized and any(k in msg for k in ("triton", "inductor", "dynamo", "compile", "cl.exe")):
+                    logger.warning(
+                        "VoxCPM2 torch.compile failed during generation (%s); reloading with optimize=False...",
+                        exc,
+                    )
+                    self._unload_model_sync()
+                    from voxcpm import VoxCPM
+
+                    device_arg = None if settings.voxcpm2_device == "auto" else settings.voxcpm2_device
+                    load_kwargs: Dict[str, Any] = {"load_denoiser": False, "optimize": False}
+                    if device_arg is not None:
+                        load_kwargs["device"] = device_arg
+                    try:
+                        self._model = VoxCPM.from_pretrained(settings.voxcpm2_model_path, **load_kwargs)
+                    except TypeError:
+                        self._model = VoxCPM.from_pretrained(settings.voxcpm2_model_path, load_denoiser=False)
+                    self._optimized = False
+                    wav = self._model.generate(**kwargs)
+                else:
+                    raise
             sample_rate = getattr(getattr(self._model, "tts_model", None), "sample_rate", 48000) or 48000
             sf.write(str(raw_out_path), wav, int(sample_rate))
         finally:
@@ -440,6 +491,9 @@ class VoxCPM2LocalProvider(BaseTTSProvider):
                 if info.duration >= 1.4:
                     cached_human_preset.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(base_wav, cached_human_preset)
+                    if not target.ref_wav_path.exists():
+                        target.ref_wav_path.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(base_wav, target.ref_wav_path)
             except Exception:
                 pass
 
@@ -536,6 +590,11 @@ class CambMARS8CloudProvider(BaseTTSProvider):
                 tgt.cloned_voice_ids = {}
             if tgt.cloned_voice_ids.get(self.PROVIDER_KEY):
                 continue
+            if not tgt.ref_wav_path.exists():
+                raise FileNotFoundError(
+                    f"Missing reference WAV for {tgt.display_label} ({tgt.ref_wav_path}). "
+                    "Use Local GPU VoxCPM2 (Voice Design) or Original Speaker Clone / Custom Voice."
+                )
 
             safe_slug = tgt.key.replace(":", "-").lower()[:24]
             voice_name = f"khmerdub-{job_dir.name[:6]}-{safe_slug}"
@@ -849,8 +908,8 @@ async def _apply_segment_prosody(
         sample_rate=48000,
         peak_buckets=72,
     )
-    segment.raw_tts_audio_relpath = str(base_wav.relative_to(job_dir))
-    segment.tts_audio_relpath = str(final_wav.relative_to(job_dir))
+    segment.raw_tts_audio_relpath = base_wav.relative_to(job_dir).as_posix()
+    segment.tts_audio_relpath = final_wav.relative_to(job_dir).as_posix()
     segment.tts_duration_sec = dur_sec
     segment.waveform_peaks = peaks
     # Invalidate stale Stage 5 alignment path since clip audio changed

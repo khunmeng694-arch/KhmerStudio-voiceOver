@@ -64,7 +64,9 @@ Ai-translate/
 ├── Dockerfile                   # CUDA 12.8 + FFmpeg (libass/HarfBuzz/rubberband) + Noto Sans Khmer
 ├── docker-compose.yml           # One-command GPU container deployment
 ├── requirements.txt             # Python dependencies
-├── run.sh                       # Local launcher script
+├── run.sh                       # Local launcher script (Linux/macOS)
+├── run.bat / run.ps1            # Local launcher scripts (Windows)
+├── setup.bat / setup.ps1        # One-command environment setup (Windows)
 ├── README.md                    # Setup and operating instructions
 ├── assets/
 │   └── voice_presets/           # Built-in Khmer reference voice presets (.wav + presets.json)
@@ -132,4 +134,33 @@ cp .env.example .env
 # Add GEMINI_API_KEY or OPENAI_API_KEY in .env
 ./run.sh
 ```
+Open **[http://localhost:8000](http://localhost:8000)**.
+
+---
+
+## Quick Start (Option 3: Local Windows 10/11 Setup)
+
+### 1. Prerequisites
+- **Python 3.10 – 3.12** (recommended: Python 3.11 — PyTorch 2.8 / `av<16` / `voxcpm` require 3.10–3.12):
+  ```powershell
+  winget install --id Python.Python.3.11 -e
+  ```
+- **FFmpeg** (with `libass` & `rubberband`, e.g., Gyan full build) or place `ffmpeg.exe` + `ffprobe.exe` in `.\bin\`:
+  ```powershell
+  winget install Gyan.FFmpeg
+  ```
+- **Khmer Font** (optional for subtitle burn-in): Install **Noto Sans Khmer** into Windows Fonts (auto-discovered via DirectWrite when `KHMER_FONTS_DIR=` is blank).
+- **Ollama** (optional, for 100% local Stage 3 translation): Install from [ollama.com/download](https://ollama.com/download) and run `ollama pull translategemma:4b` (or set `TRANSLATION_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env`).
+
+### 2. One-Command Setup
+```powershell
+.\setup.bat
+```
+*(Or `.\setup.ps1 -CpuOnly` if you don't have an NVIDIA GPU, or `.\setup.ps1 -Python "C:\Path\To\Python311\python.exe"` to choose a specific interpreter.)*
+
+### 3. Launch Studio
+```powershell
+.\run.bat
+```
+*(Or `.\run.ps1` in PowerShell.)*
 Open **[http://localhost:8000](http://localhost:8000)**.

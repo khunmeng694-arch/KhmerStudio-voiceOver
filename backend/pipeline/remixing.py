@@ -118,7 +118,7 @@ async def _time_align_segments(
         ]
         await run_cmd(cmd)
 
-        seg.aligned_audio_relpath = str(aligned_out.relative_to(job_dir))
+        seg.aligned_audio_relpath = aligned_out.relative_to(job_dir).as_posix()
         seg.applied_atempo = round(clamped_factor, 3)
         if not seg.waveform_peaks:
             seg.waveform_peaks = await compute_waveform_peaks(aligned_out, num_buckets=72)
@@ -403,8 +403,9 @@ async def run_time_alignment_and_remix(
 
     def _build_ass_filter() -> str:
         escaped_ass = escape_ffmpeg_filter_path(ass_path)
-        fonts_dir = Path(settings.khmer_fonts_dir)
-        if fonts_dir.exists():
+        fonts_dir_raw = (settings.khmer_fonts_dir or "").strip()
+        fonts_dir = Path(fonts_dir_raw) if fonts_dir_raw else None
+        if fonts_dir and fonts_dir.is_dir():
             escaped_fonts = escape_ffmpeg_filter_path(fonts_dir)
             return f"ass='{escaped_ass}':fontsdir='{escaped_fonts}':shaping=complex,{even_scale}"
         return f"ass='{escaped_ass}':shaping=complex,{even_scale}"
