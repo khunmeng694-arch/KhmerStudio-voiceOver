@@ -36,6 +36,7 @@ class TranslationToneEnum(str, Enum):
 
 
 class TTSModeEnum(str, Enum):
+    EDGE_TTS = "edge_tts"
     LOCAL_VOXCPM2 = "local_voxcpm2"
     CLOUD_CAMB = "cloud_camb"
     CLOUD_ELEVENLABS = "cloud_elevenlabs"
@@ -52,7 +53,16 @@ class EmotionEnum(str, Enum):
 
 
 _EMOTION_LOOKUP: Dict[str, EmotionEnum] = {
-    e.value.lower(): e for e in EmotionEnum
+    **{e.value.lower(): e for e in EmotionEnum},
+    "angry": EmotionEnum.DRAMATIC,
+    "furious": EmotionEnum.DRAMATIC,
+    "rage": EmotionEnum.DRAMATIC,
+    "fearful": EmotionEnum.SAD,
+    "afraid": EmotionEnum.SAD,
+    "scared": EmotionEnum.SAD,
+    "anxious": EmotionEnum.SERIOUS,
+    "tense": EmotionEnum.SERIOUS,
+    "calm": EmotionEnum.NEUTRAL,
 }
 
 
@@ -87,7 +97,7 @@ def resolve_default_tts_mode() -> TTSModeEnum:
     for member in TTSModeEnum:
         if member.value == raw:
             return member
-    return TTSModeEnum.LOCAL_VOXCPM2
+    return TTSModeEnum.EDGE_TTS
 
 
 class VoicePresetInfo(BaseModel):
@@ -113,7 +123,42 @@ class CustomVoiceProfile(BaseModel):
     audio_relpath: str
     duration_sec: float = 0.0
     created_at: str = ""
+    prompt_text: str = ""
     cloned_voice_ids: Dict[str, str] = Field(default_factory=dict)
+
+
+_VALID_GENDERS = {"male", "female"}
+_VALID_AGE_GROUPS = {"child", "youth", "adult", "elder"}
+
+
+def _coerce_optional_gender(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = str(value).strip().lower()
+    if cleaned in {"m", "male", "man", "boy"}:
+        return "male"
+    if cleaned in {"f", "female", "woman", "girl"}:
+        return "female"
+    return None
+
+
+def _coerce_optional_age_group(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = str(value).strip().lower()
+    aliases = {
+        "child": "child",
+        "kid": "child",
+        "youth": "youth",
+        "young": "youth",
+        "teen": "youth",
+        "adult": "adult",
+        "middle": "adult",
+        "elder": "elder",
+        "old": "elder",
+        "senior": "elder",
+    }
+    return aliases.get(cleaned)
 
 
 class SpeakerProfile(BaseModel):
@@ -126,6 +171,18 @@ class SpeakerProfile(BaseModel):
     default_voice_profile: str = "clone"
     cloned_voice_id: Optional[str] = None
     cloned_voice_ids: Dict[str, str] = Field(default_factory=dict)
+    gender: Optional[str] = None
+    age_group: Optional[str] = None
+
+    @field_validator("gender", mode="before")
+    @classmethod
+    def _coerce_gender(cls, v: Any) -> Optional[str]:
+        return _coerce_optional_gender(v)
+
+    @field_validator("age_group", mode="before")
+    @classmethod
+    def _coerce_age_group(cls, v: Any) -> Optional[str]:
+        return _coerce_optional_age_group(v)
 
 
 class TranscriptSegment(BaseModel):
@@ -145,6 +202,9 @@ class TranscriptSegment(BaseModel):
     km_text: str = ""
     voice_profile: str = "clone"
     emotion: EmotionEnum = EmotionEnum.NEUTRAL
+    inferred_gender: Optional[str] = None
+    inferred_age: Optional[str] = None
+    suggested_character: Optional[str] = None
     pitch_semitones: float = Field(0.0, ge=-6.0, le=6.0)
     speed: float = Field(1.0, ge=0.80, le=1.30)
     expressiveness: float = Field(0.5, ge=0.0, le=1.0)
@@ -156,6 +216,24 @@ class TranscriptSegment(BaseModel):
     aligned_audio_relpath: Optional[str] = None
     applied_atempo: Optional[float] = None
     waveform_peaks: Optional[List[float]] = None
+
+    @field_validator("inferred_gender", mode="before")
+    @classmethod
+    def _coerce_inferred_gender(cls, v: Any) -> Optional[str]:
+        return _coerce_optional_gender(v)
+
+    @field_validator("inferred_age", mode="before")
+    @classmethod
+    def _coerce_inferred_age(cls, v: Any) -> Optional[str]:
+        return _coerce_optional_age_group(v)
+
+    @field_validator("suggested_character", mode="before")
+    @classmethod
+    def _coerce_suggested_character(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = str(v).strip()
+        return cleaned if cleaned else None
 
     @field_validator("emotion", mode="before")
     @classmethod
@@ -192,6 +270,33 @@ class VideoCutRange(BaseModel):
         return self
 
 
+class OverlayAudioClip(BaseModel):
+    id: str
+    name: str
+    audio_relpath: str
+    start: float = Field(0.0, ge=0.0)
+    duration: float = Field(0.0, ge=0.0)
+    trim_start: float = Field(0.0, ge=0.0)
+    trim_end: Optional[float] = Field(default=None, ge=0.0)
+    volume: float = Field(0.30, ge=0.0, le=2.0)
+    fade_in: float = Field(0.25, ge=0.0)
+    fade_out: float = Field(0.35, ge=0.0)
+    muted: bool = False
+    waveform_peaks: Optional[List[float]] = None
+
+
+class OverlayAudioUpdateRequest(BaseModel):
+    overlay_audio_clips: Optional[List[OverlayAudioClip]] = None
+    clips: Optional[List[OverlayAudioClip]] = None
+
+    def resolved_clips(self) -> List[OverlayAudioClip]:
+        if self.overlay_audio_clips is not None:
+            return self.overlay_audio_clips
+        if self.clips is not None:
+            return self.clips
+        return []
+
+
 class JobOptions(BaseModel):
     source_language: SourceLanguageEnum = Field(default_factory=resolve_default_source_language)
     detected_language: Optional[str] = None
@@ -204,9 +309,13 @@ class JobOptions(BaseModel):
     bgm_muted: bool = False
     vocals_volume: float = Field(default=1.0, ge=0.0, le=2.0)
     vocals_muted: bool = False
+    preserve_nondub_vocals: bool = True
+    remove_vocals_only: bool = False
+    skip_stage2_asr: bool = False
     video_trim_start: float = Field(default=0.0, ge=0.0)
     video_trim_end: Optional[float] = Field(default=None, ge=0.0)
     video_cuts: List[VideoCutRange] = Field(default_factory=list)
+    voice_bank_folder_id: Optional[str] = None
 
 
 class JobState(BaseModel):
@@ -226,6 +335,8 @@ class JobState(BaseModel):
     speakers: List[SpeakerProfile] = Field(default_factory=list)
     custom_voices: List[CustomVoiceProfile] = Field(default_factory=list)
     segments: List[TranscriptSegment] = Field(default_factory=list)
+    overlay_audio_clips: List[OverlayAudioClip] = Field(default_factory=list)
+    output_video_relpath: Optional[str] = None
     artifacts: Dict[str, str] = Field(default_factory=dict)
 
 
@@ -240,9 +351,11 @@ class ScriptUpdateRequest(BaseModel):
     bgm_muted: Optional[bool] = None
     vocals_volume: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     vocals_muted: Optional[bool] = None
+    preserve_nondub_vocals: Optional[bool] = None
     video_trim_start: Optional[float] = Field(default=None, ge=0.0)
     video_trim_end: Optional[float] = Field(default=None, ge=0.0)
     video_cuts: Optional[List[VideoCutRange]] = None
+    voice_bank_folder_id: Optional[str] = None
 
     @field_validator("tts_mode", "translation_tone", mode="before")
     @classmethod
@@ -268,6 +381,7 @@ class SingleClipRegenRequest(BaseModel):
     apply_voice_to_speaker: bool = False
     tts_mode: Optional[TTSModeEnum] = None
     dsp_only_if_cached: bool = False
+    voice_bank_folder_id: Optional[str] = None
 
     @field_validator("emotion", mode="before")
     @classmethod

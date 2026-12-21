@@ -30,6 +30,7 @@ End-to-end web application that translates **Mandarin Chinese** and **English** 
      - **Emotion / Delivery Style:** `Neutral`, `Happy`, `Serious`, `Excited`, `Sad`, `Whisper`, `Dramatic` (passed via TTS style/prompt conditioning and studio EQ/dynamics shaping).
      - **Fine-Grained Acoustic Controls:** Per-clip **Pitch** (`-6` to `+6` semitones via formant-preserved `rubberband`), **Speaking Rate / Cadence** (`0.80x` to `1.30x`), **Expressiveness / Intonation Variance** (`0.0`–`1.0`), **Volume / Gain** (`-12dB` to `+12dB`), and **Fade In/Out** with instant single-clip regeneration & preview.
    - **Pluggable TTS Engines:**
+     - **Option C (`edge_tts`, Default)**: Free Microsoft Edge neural Khmer TTS (`km-KH-PisethNeural` / `km-KH-SreymomNeural`) with automatic F0 gender matching, concurrent synthesis, no API key, and 0 VRAM.
      - **Option A (`local_voxcpm2`)**: Local GPU zero-shot Khmer voice cloning & voice design at **48kHz** via OpenBMB **`VoxCPM2`** (`openbmb/VoxCPM2`).
      - **Option B (`cloud_camb`)**: Cloud high-realism Khmer (`km-kh`) voice cloning via **CAMB.AI MARS8** (`camb-sdk` + REST stream fallback).
      - **Option B2 (`cloud_elevenlabs`)**: ElevenLabs Instant Voice Cloning + Multilingual v3 TTS.
@@ -85,7 +86,7 @@ Ai-translate/
 │       ├── audio_separation.py  # Stage 1: FFmpeg extraction, filmstrip + Demucs stem separation
 │       ├── asr_diarization.py   # Stage 2: faster-whisper (ZH/EN) + diarization + 6-15s refs
 │       ├── translator.py        # Stage 3: Duration-aware ZH/EN -> Khmer LLM adaptation
-│       ├── tts_cloning.py       # Stage 4: Multi-voice & prosody-controlled VoxCPM2/CAMB/ElevenLabs
+│       ├── tts_cloning.py       # Stage 4: Multi-voice & prosody-controlled Edge TTS/VoxCPM2/CAMB/ElevenLabs
 │       └── remixing.py          # Stage 5: Timeline-accurate remixing, BGM ducking, libass burn-in
 └── frontend/
     ├── index.html               # Multi-track NLE Dubbing Studio layout

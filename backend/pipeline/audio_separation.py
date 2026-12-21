@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
+import math
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+import numpy as np
+import soundfile as sf
 
 from backend.config import settings
 from backend.pipeline.gpu_memory import release_gpu_memory
@@ -33,10 +38,12 @@ ProgressCallback = Callable[[float, str], Awaitable[None]]
 class SeparationResult:
     media_meta: MediaMetadata
     extracted_wav: Path
-    vocals_wav: Path       # High-res (44.1/48kHz) clean vocal stem for 6-15s voice cloning references
-    vocals_16k_wav: Path   # 16kHz mono vocal stem for faster-whisper ASR & speaker diarization
-    background_wav: Path   # Clean background music + SFX stem (`no_vocals.wav`) for final remixing
+    vocals_wav: Path                        # High-res (44.1/48kHz) vocal stem from Demucs
+    vocals_16k_wav: Path                    # 16kHz mono vocal stem for faster-whisper ASR & speaker diarization
+    background_wav: Path                    # Clean background music + SFX stem (`no_vocals.wav`) for final remixing
     timeline_meta_path: Path
+    vocals_clean_ref_wav: Optional[Path] = None  # 48kHz mono cleaned vocal stem for Stage 2/4 cloning references
+    vocal_snr_path: Optional[Path] = None        # Per-second vocal-to-accompaniment SNR JSON metadata
 
 
 def _resolve_torch_device(preferred: str) -> str:
@@ -67,6 +74,133 @@ def _build_demucs_cmd(device: str, demucs_out_root: Path, extracted_wav: Path) -
         str(demucs_out_root),
         str(extracted_wav),
     ]
+
+
+async def generate_clean_vocal_ref(vocals_wav: Path, output_wav: Path) -> Path:
+    """Create 48kHz mono PCM `vocals_clean_ref.wav` with gentle speech-preserving cleanup.
+
+    Applies `highpass=f=75,lowpass=f=11500,afftdn=nf=-25` to reduce residual BGM/SFX rumble
+    and high-frequency bleed before Stage 2 speaker reference building and Stage 4 voice cloning.
+    """
+    output_wav.parent.mkdir(parents=True, exist_ok=True)
+    primary_af = "highpass=f=75,lowpass=f=11500,afftdn=nf=-25"
+    fallback_af = "highpass=f=75,lowpass=f=11500"
+
+    for af_chain in (primary_af, fallback_af):
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(vocals_wav),
+            "-af",
+            af_chain,
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "48000",
+            "-ac",
+            "1",
+            str(output_wav),
+        ]
+        try:
+            await run_cmd(cmd)
+            if output_wav.is_file() and output_wav.stat().st_size > 44:
+                return output_wav
+        except FFmpegError as exc:
+            logger.warning(
+                "Clean vocal ref FFmpeg filter '%s' failed (%s); trying fallback...",
+                af_chain,
+                exc,
+            )
+
+    await resample_wav(vocals_wav, output_wav, sample_rate=48000, channels=1)
+    return output_wav
+
+
+def compute_vocal_snr_windows_sync(
+    vocals_wav: Path,
+    accompaniment_wav: Path,
+    output_json: Path,
+    window_sec: float = 1.0,
+) -> Dict[str, Any]:
+    """Compute per-second vocal-to-accompaniment SNR energy windows and persist to `vocal_snr.json`."""
+    win_sec = max(0.25, float(window_sec))
+    windows: List[Dict[str, Any]] = []
+    duration_sec = 0.0
+    eps = 1e-7
+
+    try:
+        with sf.SoundFile(str(vocals_wav), "r") as vf, sf.SoundFile(str(accompaniment_wav), "r") as bf:
+            v_sr = max(1, int(vf.samplerate))
+            b_sr = max(1, int(bf.samplerate))
+            v_dur = vf.frames / float(v_sr)
+            b_dur = bf.frames / float(b_sr)
+            duration_sec = round(max(v_dur, b_dur), 3)
+
+            v_chunk_frames = max(1, int(round(win_sec * v_sr)))
+            b_chunk_frames = max(1, int(round(win_sec * b_sr)))
+            n_windows = max(1, int(math.ceil(max(v_dur, b_dur) / win_sec))) if duration_sec > 0 else 0
+
+            for idx in range(n_windows):
+                v_chunk = vf.read(v_chunk_frames, dtype="float32", always_2d=True)
+                b_chunk = bf.read(b_chunk_frames, dtype="float32", always_2d=True)
+                if v_chunk.size == 0 and b_chunk.size == 0:
+                    break
+
+                if v_chunk.size > 0:
+                    v_mono = np.mean(v_chunk, axis=1) if v_chunk.shape[1] > 1 else v_chunk[:, 0]
+                    v_rms = float(np.sqrt(np.mean(np.square(v_mono)) + 1e-14))
+                else:
+                    v_rms = 0.0
+
+                if b_chunk.size > 0:
+                    b_mono = np.mean(b_chunk, axis=1) if b_chunk.shape[1] > 1 else b_chunk[:, 0]
+                    b_rms = float(np.sqrt(np.mean(np.square(b_mono)) + 1e-14))
+                else:
+                    b_rms = 0.0
+
+                energy_ratio = round(float((v_rms + eps) / (b_rms + eps)), 4)
+                raw_snr = 20.0 * math.log10((v_rms + eps) / (b_rms + eps))
+                snr_db = round(float(np.clip(raw_snr, -40.0, 40.0)), 2)
+
+                w_start = round(idx * win_sec, 3)
+                w_end = round(min(duration_sec, (idx + 1) * win_sec), 3) if duration_sec > 0 else round((idx + 1) * win_sec, 3)
+                windows.append(
+                    {
+                        "start": w_start,
+                        "end": w_end,
+                        "vocal_rms": round(v_rms, 6),
+                        "bg_rms": round(b_rms, 6),
+                        "energy_ratio": energy_ratio,
+                        "snr_db": snr_db,
+                    }
+                )
+    except Exception as exc:
+        logger.warning("Failed computing vocal SNR windows (%s); writing empty SNR metadata.", exc)
+
+    payload: Dict[str, Any] = {
+        "window_sec": round(win_sec, 3),
+        "duration_sec": duration_sec,
+        "windows": windows,
+    }
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return payload
+
+
+async def compute_vocal_snr_windows(
+    vocals_wav: Path,
+    accompaniment_wav: Path,
+    output_json: Path,
+    window_sec: float = 1.0,
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(
+        compute_vocal_snr_windows_sync,
+        vocals_wav,
+        accompaniment_wav,
+        output_json,
+        window_sec,
+    )
 
 
 async def ensure_timeline_metadata(
@@ -204,7 +338,16 @@ async def run_audio_extraction_and_separation(
     shutil.rmtree(demucs_out_root, ignore_errors=True)
 
     if on_progress:
-        await on_progress(20.0, "Preparing 16kHz vocal stream & timeline waveform envelopes...")
+        await on_progress(19.0, "Cleaning vocal reference stem & computing per-second vocal SNR windows...")
+
+    vocals_clean_ref_wav = stems_dir / "vocals_clean_ref.wav"
+    await generate_clean_vocal_ref(vocals_wav, vocals_clean_ref_wav)
+
+    vocal_snr_path = stems_dir / "vocal_snr.json"
+    await compute_vocal_snr_windows(vocals_wav, background_wav, vocal_snr_path, window_sec=1.0)
+
+    if on_progress:
+        await on_progress(20.5, "Preparing 16kHz vocal stream & timeline waveform envelopes...")
 
     vocals_16k_wav = stems_dir / "vocals_16k.wav"
     await resample_wav(vocals_wav, vocals_16k_wav, sample_rate=16000, channels=1)
@@ -237,4 +380,6 @@ async def run_audio_extraction_and_separation(
         vocals_16k_wav=vocals_16k_wav,
         background_wav=background_wav,
         timeline_meta_path=timeline_meta_path,
+        vocals_clean_ref_wav=vocals_clean_ref_wav,
+        vocal_snr_path=vocal_snr_path,
     )

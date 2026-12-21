@@ -40,10 +40,7 @@ av<16
 # Optional high-accuracy neural speaker diarization (requires HF_TOKEN; acoustic fallback included)
 pyannote.audio>=3.3.2
 
-# --- Stage 3: LLM Translation Clients ---
-google-genai>=1.2.0
-openai>=1.52.0
-
-# --- Stage 4: Multi-Style Khmer Voice Cloning (Local GPU + Cloud API) ---
+# --- Stage 4: Multi-Style Khmer Voice Synthesis & Voice Cloning ---
+edge-tts>=7.0.0
 voxcpm>=2.0.0
 camb-sdk>=1.0.0

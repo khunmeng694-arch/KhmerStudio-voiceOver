@@ -11,6 +11,7 @@ env/
 
 # Runtime job artifacts & media uploads
 storage/
+assets/voice_bank/
 *.mp4
 *.mov
 *.wav

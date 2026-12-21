@@ -88,15 +88,19 @@
       this.rulerRow = opts.rulerRow;
       this.filmstripLane = opts.filmstripLane;
       this.voiceClipsLane = opts.voiceClipsLane;
+      this.overlayAudioLane = opts.overlayAudioLane || null;
       this.bgmCanvas = opts.bgmCanvas;
       this.subtitlesLane = opts.subtitlesLane;
       this.playheadEl = opts.playheadEl;
 
       // Callbacks
+      this.getVoiceBadgeLabel = typeof opts.getVoiceBadgeLabel === "function" ? opts.getVoiceBadgeLabel : null;
       this.onSelectSegment = opts.onSelectSegment || (() => {});
       this.onSegmentTimingChanged = opts.onSegmentTimingChanged || (() => {});
       this.onSegmentsSplit = opts.onSegmentsSplit || (() => {});
       this.onSegmentDeleted = opts.onSegmentDeleted || (() => {});
+      this.onSelectOverlayClip = opts.onSelectOverlayClip || (() => {});
+      this.onOverlayClipChanged = opts.onOverlayClipChanged || (() => {});
       this.onVideoEditsChanged = opts.onVideoEditsChanged || (() => {});
       this.onSeek = opts.onSeek || (() => {});
       this.onScrubStart = opts.onScrubStart || (() => {});
@@ -110,18 +114,21 @@
       this.stageWidth = 1200;
 
       this.segments = [];
+      this.overlayClips = [];
       this.speakers = [];
       this.speakerColorMap = new Map();
       this.filmstripFrames = [];
       this.backgroundPeaks = [];
 
       this.selectedSegId = null;
+      this.selectedOverlayId = null;
       this.playheadSec = 0;
       this.snapEnabled = true;
 
       this.bgmVolume = 0.92;
       this.bgmMuted = false;
       this.vocalsMuted = false;
+      this.overlayMuted = false;
 
       // Loop Clip visual range
       this.loopRange = { active: false, start: 0, end: 0 };
@@ -142,6 +149,7 @@
 
       // Clip DOM lookup maps for 60fps drag updates
       this._voiceClipEls = new Map();
+      this._overlayClipEls = new Map();
       this._subBlockEls = new Map();
 
       this._bindGlobalEvents();
@@ -264,6 +272,15 @@
       if (typeof data.vocalsMuted === "boolean") {
         this.vocalsMuted = data.vocalsMuted;
       }
+      if (Array.isArray(data.overlayClips)) {
+        this.overlayClips = data.overlayClips;
+      }
+      if (typeof data.overlayMuted === "boolean") {
+        this.overlayMuted = data.overlayMuted;
+      }
+      if (data.selectedOverlayId !== undefined) {
+        this.selectedOverlayId = data.selectedOverlayId;
+      }
       if (data.selectedSegId !== undefined) {
         this.selectedSegId = data.selectedSegId;
       }
@@ -337,6 +354,44 @@
     setVocalsVisualState(muted) {
       this.vocalsMuted = Boolean(muted);
       this.voiceClipsLane.classList.toggle("lane-muted", this.vocalsMuted);
+    }
+
+    setOverlayClips(clips, selectedOverlayId = this.selectedOverlayId) {
+      this.overlayClips = Array.isArray(clips) ? clips : [];
+      this.selectedOverlayId = selectedOverlayId;
+      this.renderOverlayAudioTrack();
+    }
+
+    setSelectedOverlayClip(clipId, scrollIntoView = false) {
+      this.selectedOverlayId = clipId;
+      this._overlayClipEls.forEach((el, id) => {
+        el.classList.toggle("selected", id === clipId);
+      });
+      if (scrollIntoView && clipId) {
+        const clip = this.overlayClips.find((c) => c.id === clipId);
+        if (clip) {
+          this._ensureTimeVisible(clip.start, true);
+        }
+      }
+    }
+
+    setOverlayVisualState(muted) {
+      this.overlayMuted = Boolean(muted);
+      if (this.overlayAudioLane) {
+        this.overlayAudioLane.classList.toggle("lane-muted", this.overlayMuted);
+      }
+    }
+
+    _getOverlayEffectiveWindow(clip) {
+      const fullDur = Math.max(0.15, Number(clip?.duration) || 0.15);
+      const trimStart = clamp(Number(clip?.trim_start) || 0, 0, Math.max(0, fullDur - MIN_CLIP_DURATION));
+      const rawEnd = clip?.trim_end;
+      const trimEnd =
+        rawEnd === null || rawEnd === undefined || Number(rawEnd) <= 0 || Number(rawEnd) >= fullDur - 0.01
+          ? fullDur
+          : clamp(Number(rawEnd), trimStart + MIN_CLIP_DURATION, fullDur);
+      const effDur = Math.max(MIN_CLIP_DURATION, trimEnd - trimStart);
+      return { fullDur, trimStart, trimEnd, effDur };
     }
 
     setLoopRange(start, end, active) {
@@ -638,6 +693,7 @@
       this.renderRuler();
       this.renderFilmstripTrack();
       this.renderVoiceAndSubtitleTracks();
+      this.renderOverlayAudioTrack();
       this.renderBgmTrack();
       this.setPlayhead(this.playheadSec, false);
     }
@@ -967,11 +1023,20 @@
           topBar.appendChild(emoTag);
         }
 
-        const vp = String(seg.voice_profile || "clone");
-        if (vp.startsWith("preset:") || vp.startsWith("custom:")) {
+        const badgeLabel = this.getVoiceBadgeLabel
+          ? this.getVoiceBadgeLabel(seg)
+          : (() => {
+              const vp = String(seg.voice_profile || "clone");
+              if (vp.startsWith("preset:")) return vp.slice(7).replace(/_/g, " ");
+              if (vp.startsWith("custom:")) return "Custom";
+              if (vp.startsWith("bank:")) return `🎭 ${vp.split(":").pop()}`;
+              return "";
+            })();
+        if (badgeLabel) {
           const vTag = document.createElement("span");
           vTag.className = "clip-mini-tag";
-          vTag.textContent = vp.startsWith("preset:") ? vp.slice(7).replace(/_/g, " ") : "Custom";
+          vTag.textContent = badgeLabel;
+          vTag.title = `Voice: ${badgeLabel}`;
           topBar.appendChild(vTag);
         }
 
@@ -1053,6 +1118,152 @@
 
       vLane.appendChild(vFrag);
       sLane.appendChild(sFrag);
+    }
+
+    renderOverlayAudioTrack() {
+      const lane = this.overlayAudioLane;
+      if (!lane) return;
+      lane.innerHTML = "";
+      this._overlayClipEls.clear();
+      lane.classList.toggle("lane-muted", this.overlayMuted);
+
+      if (!this.overlayClips.length) return;
+
+      const frag = document.createDocumentFragment();
+      for (const clip of this.overlayClips) {
+        const win = this._getOverlayEffectiveWindow(clip);
+        const clipStart = Math.max(0, Number(clip.start) || 0);
+        const visibleDur = Math.max(
+          MIN_CLIP_DURATION,
+          Math.min(win.effDur, Math.max(MIN_CLIP_DURATION, this.durationSec - clipStart))
+        );
+        const left = this.timeToX(clipStart);
+        const width = Math.max(24, this.timeToX(visibleDur));
+        const isSelected = clip.id === this.selectedOverlayId;
+        const isMuted = Boolean(clip.muted);
+
+        const clipEl = document.createElement("div");
+        clipEl.className = `tl-overlay-clip${isSelected ? " selected" : ""}${isMuted ? " clip-muted" : ""}`;
+        clipEl.style.left = `${left}px`;
+        clipEl.style.width = `${width}px`;
+        clipEl.dataset.overlayId = String(clip.id);
+        clipEl.title = `${clip.name} • Start: ${formatShortTime(clipStart)} • In/Out: ${win.trimStart.toFixed(
+          2
+        )}s–${win.trimEnd.toFixed(2)}s • Vol: ${Math.round((Number(clip.volume) || 0) * 100)}%${
+          isMuted ? " [MUTED]" : ""
+        } • Alt+Drag to Slip`;
+
+        const topBar = document.createElement("div");
+        topBar.className = "overlay-clip-top";
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "overlay-clip-name";
+        nameSpan.textContent = `${isMuted ? "🔇" : "🎵"} ${clip.name || "Sound"}`;
+
+        const badges = document.createElement("span");
+        badges.className = "overlay-clip-badges";
+        const volTag = document.createElement("span");
+        volTag.className = "clip-mini-tag";
+        volTag.textContent = isMuted ? "MUTED" : `${Math.round((Number(clip.volume) || 0) * 100)}%`;
+        const durTag = document.createElement("span");
+        durTag.className = "clip-mini-tag";
+        durTag.textContent = `${win.effDur.toFixed(1)}s`;
+        badges.appendChild(volTag);
+        badges.appendChild(durTag);
+
+        topBar.appendChild(nameSpan);
+        topBar.appendChild(badges);
+
+        const wfCanvas = document.createElement("canvas");
+        wfCanvas.className = "overlay-clip-waveform";
+        let slicedPeaks = clip.waveform_peaks;
+        if (Array.isArray(slicedPeaks) && slicedPeaks.length > 4) {
+          const i0 = Math.floor((win.trimStart / win.fullDur) * slicedPeaks.length);
+          const i1 = Math.max(i0 + 2, Math.ceil((win.trimEnd / win.fullDur) * slicedPeaks.length));
+          slicedPeaks = slicedPeaks.slice(i0, i1);
+        }
+        this._drawOverlayWaveform(wfCanvas, slicedPeaks, width, Number(clip.volume) || 0);
+        clipEl._wfCanvas = wfCanvas;
+
+        const leftHandle = document.createElement("div");
+        leftHandle.className = "clip-edge-handle clip-handle-left";
+        leftHandle.dataset.edge = "left";
+        leftHandle.title = "Drag to trim clip start";
+        const rightHandle = document.createElement("div");
+        rightHandle.className = "clip-edge-handle clip-handle-right";
+        rightHandle.dataset.edge = "right";
+        rightHandle.title = "Drag to trim clip end";
+
+        clipEl.appendChild(leftHandle);
+        clipEl.appendChild(topBar);
+        clipEl.appendChild(wfCanvas);
+        clipEl.appendChild(rightHandle);
+
+        leftHandle.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          this._startOverlayDrag("overlay-trim-left", clip, e.clientX);
+        });
+        rightHandle.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          this._startOverlayDrag("overlay-trim-right", clip, e.clientX);
+        });
+        clipEl.addEventListener("mousedown", (e) => {
+          if (e.target === leftHandle || e.target === rightHandle) return;
+          e.stopPropagation();
+          e.preventDefault();
+          const dragType = e.altKey ? "overlay-slip" : "overlay-move";
+          if (dragType === "overlay-slip") {
+            clipEl.classList.add("slip-dragging");
+          }
+          this._startOverlayDrag(dragType, clip, e.clientX);
+        });
+        clipEl.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          this.setPlayhead(clipStart, false);
+          this.onSeek(clipStart);
+        });
+
+        this._overlayClipEls.set(clip.id, clipEl);
+        frag.appendChild(clipEl);
+      }
+
+      lane.appendChild(frag);
+    }
+
+    _drawOverlayWaveform(canvas, peaks, cssWidth, volume) {
+      const w = Math.max(16, Math.min(2400, Math.round(cssWidth)));
+      const h = 32;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const mid = h / 2;
+      const gainScale = clamp(Math.max(0.2, volume * 1.4), 0.2, 1.35);
+      ctx.fillStyle = "rgba(233, 213, 255, 0.48)";
+
+      if (Array.isArray(peaks) && peaks.length > 0) {
+        const barStep = Math.max(2, w / peaks.length);
+        const barW = Math.max(1, barStep * 0.68);
+        for (let i = 0; i < peaks.length; i++) {
+          const amp = clamp((Number(peaks[i]) || 0) * gainScale, 0.05, 1.0);
+          const barH = Math.max(2, amp * (h - 4));
+          const x = (i / peaks.length) * w;
+          ctx.fillRect(x, mid - barH / 2, barW, barH);
+        }
+      } else {
+        ctx.strokeStyle = "rgba(233, 213, 255, 0.35)";
+        ctx.beginPath();
+        ctx.moveTo(4, mid);
+        ctx.lineTo(w - 4, mid);
+        ctx.stroke();
+      }
     }
 
     _drawClipWaveform(canvas, peaks, cssWidth, hasAudio) {
@@ -1156,6 +1367,24 @@
       };
     }
 
+    _startOverlayDrag(type, clip, clientX) {
+      if (this.selectedOverlayId !== clip.id) {
+        this.setSelectedOverlayClip(clip.id, false);
+      }
+      this.onSelectOverlayClip(clip.id);
+      const win = this._getOverlayEffectiveWindow(clip);
+      this.drag = {
+        type,
+        clip,
+        startX: clientX,
+        origStart: Number(clip.start) || 0,
+        origTrimStart: win.trimStart,
+        origTrimEnd: win.trimEnd,
+        fullDur: win.fullDur,
+        moved: false,
+      };
+    }
+
     _startScrub(clientX) {
       const sec = this.clientXToTime(clientX);
       this.drag = { type: "scrub" };
@@ -1201,12 +1430,18 @@
         }
       });
 
-      // Clicking empty space in A1, A2, or SUB lanes scrubs playhead
-      [this.voiceClipsLane, this.bgmCanvas?.parentElement, this.subtitlesLane].forEach((lane) => {
+      // Clicking empty space in A1, A2, A3, or SUB lanes scrubs playhead
+      [this.voiceClipsLane, this.overlayAudioLane, this.bgmCanvas?.parentElement, this.subtitlesLane].forEach((lane) => {
         if (!lane) return;
         lane.addEventListener("mousedown", (e) => {
           if (e.button !== 0) return;
-          if (e.target.closest(".tl-voice-clip") || e.target.closest(".tl-sub-block")) return;
+          if (
+            e.target.closest(".tl-voice-clip") ||
+            e.target.closest(".tl-overlay-clip") ||
+            e.target.closest(".tl-sub-block")
+          ) {
+            return;
+          }
           e.preventDefault();
           this._startScrub(e.clientX);
         });
@@ -1306,6 +1541,96 @@
         return;
       }
 
+      if (
+        d.type === "overlay-move" ||
+        d.type === "overlay-trim-left" ||
+        d.type === "overlay-trim-right" ||
+        d.type === "overlay-slip"
+      ) {
+        const dx = e.clientX - d.startX;
+        if (Math.abs(dx) > 2) d.moved = true;
+        if (!d.moved) return;
+
+        const dt = dx / Math.max(1, this.pxPerSec);
+        const clip = d.clip;
+        let snappedAt = null;
+
+        if (d.type === "overlay-move") {
+          const effDur = Math.max(MIN_CLIP_DURATION, d.origTrimEnd - d.origTrimStart);
+          const rawStart = clamp(d.origStart + dt, 0, Math.max(0, this.durationSec - 0.1));
+          const snapL = this._computeSnap(rawStart, null);
+          let finalStart = rawStart;
+          if (snapL.snapped) {
+            finalStart = clamp(snapL.sec, 0, Math.max(0, this.durationSec - 0.1));
+            snappedAt = finalStart;
+          }
+          clip.start = round3(finalStart);
+          const clipEl = this._overlayClipEls.get(clip.id);
+          if (clipEl) {
+            clipEl.style.left = `${this.timeToX(clip.start)}px`;
+            const visDur = Math.max(
+              MIN_CLIP_DURATION,
+              Math.min(effDur, Math.max(MIN_CLIP_DURATION, this.durationSec - clip.start))
+            );
+            clipEl.style.width = `${Math.max(24, this.timeToX(visDur))}px`;
+          }
+        } else if (d.type === "overlay-slip") {
+          const winLen = Math.max(MIN_CLIP_DURATION, d.origTrimEnd - d.origTrimStart);
+          const maxTrimStart = Math.max(0, d.fullDur - winLen);
+          const nextTrimStart = round3(clamp(d.origTrimStart + dt, 0, maxTrimStart));
+          const nextTrimEnd = round3(Math.min(d.fullDur, nextTrimStart + winLen));
+          clip.trim_start = nextTrimStart;
+          clip.trim_end = nextTrimEnd >= d.fullDur - 0.01 ? null : nextTrimEnd;
+          const clipEl = this._overlayClipEls.get(clip.id);
+          if (clipEl && clipEl._wfCanvas && Array.isArray(clip.waveform_peaks) && clip.waveform_peaks.length > 4) {
+            const i0 = Math.floor((nextTrimStart / d.fullDur) * clip.waveform_peaks.length);
+            const i1 = Math.max(i0 + 2, Math.ceil((nextTrimEnd / d.fullDur) * clip.waveform_peaks.length));
+            const width = clipEl.clientWidth || 60;
+            this._drawOverlayWaveform(
+              clipEl._wfCanvas,
+              clip.waveform_peaks.slice(i0, i1),
+              width,
+              Number(clip.volume) || 0
+            );
+          }
+        } else if (d.type === "overlay-trim-left") {
+          const maxShift = d.origTrimEnd - d.origTrimStart - MIN_CLIP_DURATION;
+          const minShift = Math.max(-d.origTrimStart, -d.origStart);
+          const shift = clamp(dt, minShift, maxShift);
+          clip.start = round3(Math.max(0, d.origStart + shift));
+          clip.trim_start = round3(Math.max(0, d.origTrimStart + shift));
+          const effDur = Math.max(MIN_CLIP_DURATION, d.origTrimEnd - clip.trim_start);
+          const clipEl = this._overlayClipEls.get(clip.id);
+          if (clipEl) {
+            clipEl.style.left = `${this.timeToX(clip.start)}px`;
+            const visDur = Math.max(
+              MIN_CLIP_DURATION,
+              Math.min(effDur, Math.max(MIN_CLIP_DURATION, this.durationSec - clip.start))
+            );
+            clipEl.style.width = `${Math.max(24, this.timeToX(visDur))}px`;
+          }
+        } else if (d.type === "overlay-trim-right") {
+          const nextEnd = clamp(d.origTrimEnd + dt, d.origTrimStart + MIN_CLIP_DURATION, d.fullDur);
+          clip.trim_end = nextEnd >= d.fullDur - 0.02 ? null : round3(nextEnd);
+          const effEnd = clip.trim_end === null ? d.fullDur : clip.trim_end;
+          const effDur = Math.max(MIN_CLIP_DURATION, effEnd - d.origTrimStart);
+          const clipEl = this._overlayClipEls.get(clip.id);
+          if (clipEl) {
+            const visDur = Math.max(
+              MIN_CLIP_DURATION,
+              Math.min(effDur, Math.max(MIN_CLIP_DURATION, this.durationSec - clip.start))
+            );
+            clipEl.style.width = `${Math.max(24, this.timeToX(visDur))}px`;
+          }
+        }
+
+        if (snappedAt !== null) this._showSnapGuide(snappedAt);
+        else this._hideSnapGuide();
+
+        this.onOverlayClipChanged(clip, false);
+        return;
+      }
+
       if (d.type === "v1-trim-in") {
         const dt = (e.clientX - d.startX) / Math.max(1, this.pxPerSec);
         const trimOut = this.getEffectiveVideoTrimEnd();
@@ -1399,6 +1724,21 @@
           this.renderVoiceAndSubtitleTracks();
           this.renderBgmTrack();
           this.onSegmentTimingChanged(d.seg, true);
+        }
+        return;
+      }
+
+      if (
+        d.type === "overlay-move" ||
+        d.type === "overlay-trim-left" ||
+        d.type === "overlay-trim-right" ||
+        d.type === "overlay-slip"
+      ) {
+        const el = this._overlayClipEls.get(d.clip.id);
+        if (el) el.classList.remove("slip-dragging");
+        if (d.moved) {
+          this.renderOverlayAudioTrack();
+          this.onOverlayClipChanged(d.clip, true);
         }
         return;
       }
